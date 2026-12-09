@@ -76,7 +76,7 @@ function Milestones({ items }: { items: Milestone[] }) {
           <span
             className={cn(
               'relative z-10 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2',
-              m.state === 'done' && 'border-gold bg-gold text-white dark:text-[#0c0c0d]',
+              m.state === 'done' && 'border-gold bg-gold text-[#111111]',
               m.state === 'current' && 'border-gold bg-surface',
               m.state === 'attention' && 'border-gold bg-gold-soft',
               m.state === 'upcoming' && 'border-border bg-surface',

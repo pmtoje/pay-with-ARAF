@@ -5,10 +5,11 @@ import type { ReactNode } from 'react';
 export const BNPL_BUTTON_LABEL = 'Buy Now Pay Later with AltBank';
 
 /** Static preview of the SDK button (portals cannot load the merchant SDK). */
-export function BnplButtonPreview({ label = BNPL_BUTTON_LABEL, className }: { label?: string; className?: string }) {
+export function BnplButtonPreview({ label = BNPL_BUTTON_LABEL, theme = 'dark', className }: { label?: string; theme?: 'dark' | 'gold'; className?: string }) {
+  const gold = theme === 'gold';
   return (
-    <span role="img" aria-label={`Button preview: ${label}`} className={`inline-flex min-h-[48px] w-full max-w-sm items-center justify-center gap-2.5 rounded-[10px] bg-[#0c0c0d] px-5 text-[15px] font-semibold text-white ${className ?? ''}`}>
-      <span aria-hidden="true" className="grid h-[22px] w-[22px] place-items-center rounded-md bg-[#b08a2e] text-[13px] font-extrabold text-[#0c0c0d]">
+    <span role="img" aria-label={`Button preview: ${label}`} className={`inline-flex min-h-[48px] w-full max-w-sm items-center justify-center gap-2.5 rounded-[10px] px-5 text-[15px] font-semibold ${gold ? 'bg-[#b39d54] text-[#111111]' : 'bg-[#111111] text-white'} ${className ?? ''}`}>
+      <span aria-hidden="true" className={`grid h-[22px] w-[22px] place-items-center rounded-md text-[13px] font-extrabold ${gold ? 'bg-[#111111] text-[#b39d54]' : 'bg-[#b39d54] text-[#111111]'}`}>
         A
       </span>
       {label}

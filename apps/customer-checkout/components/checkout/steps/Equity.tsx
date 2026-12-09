@@ -52,16 +52,16 @@ export function EquityStep({ data, onDone }: { data: OfferOptions; onDone: () =>
       <fieldset className="space-y-3">
         <legend className="sr-only">Equity</legend>
         {!eq.required && (
-          <label className={`flex cursor-pointer items-start gap-3 rounded-md border p-4 ${mode === 'none' ? 'border-gold bg-gold-soft/40' : 'border-border-strong hover:bg-surface-2'}`}>
-            <input type="radio" name="equity" className="mt-0.5 h-4 w-4 accent-[rgb(var(--color-gold))]" checked={mode === 'none'} onChange={() => setMode('none')} />
+          <label className={`flex cursor-pointer items-start gap-3 rounded-md border p-4 ${mode === 'none' ? 'border-gold bg-gold-soft/60' : 'border-border-strong hover:bg-surface-2'}`}>
+            <input type="radio" name="equity" className="mt-0.5 h-4 w-4 accent-[rgb(var(--color-ink))]" checked={mode === 'none'} onChange={() => setMode('none')} />
             <span>
               <span className="block text-sm font-semibold text-fg">No equity — finance the full {formatNaira(data.purchase_amount)}</span>
               <span className="mt-0.5 block text-xs text-muted">Nothing to pay upfront.</span>
             </span>
           </label>
         )}
-        <label className={`flex cursor-pointer items-start gap-3 rounded-md border p-4 ${mode === 'equity' ? 'border-gold bg-gold-soft/40' : 'border-border-strong hover:bg-surface-2'}`}>
-          <input type="radio" name="equity" className="mt-0.5 h-4 w-4 accent-[rgb(var(--color-gold))]" checked={mode === 'equity'} onChange={() => setMode('equity')} />
+        <label className={`flex cursor-pointer items-start gap-3 rounded-md border p-4 ${mode === 'equity' ? 'border-gold bg-gold-soft/60' : 'border-border-strong hover:bg-surface-2'}`}>
+          <input type="radio" name="equity" className="mt-0.5 h-4 w-4 accent-[rgb(var(--color-ink))]" checked={mode === 'equity'} onChange={() => setMode('equity')} />
           <span>
             <span className="block text-sm font-semibold text-fg">{eq.required ? 'Pay equity to ' + merchant : 'Pay some equity to ' + merchant}</span>
             <span className="mt-0.5 block text-xs text-muted">

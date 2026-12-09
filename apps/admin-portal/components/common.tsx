@@ -282,7 +282,7 @@ export function MultiSelect({ label, options, value, onChange, renderOption }: {
           </div>
           {options.map((o) => (
             <label key={o} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-sm hover:bg-surface-2">
-              <input type="checkbox" className="h-4 w-4 accent-[rgb(var(--color-gold))]" checked={value.includes(o)} onChange={(e) => onChange(e.target.checked ? [...value, o] : value.filter((x) => x !== o))} />
+              <input type="checkbox" className="h-4 w-4 accent-[rgb(var(--color-ink))]" checked={value.includes(o)} onChange={(e) => onChange(e.target.checked ? [...value, o] : value.filter((x) => x !== o))} />
               <span className="truncate">{renderOption ? renderOption(o) : o}</span>
             </label>
           ))}

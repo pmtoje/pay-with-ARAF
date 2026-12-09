@@ -117,14 +117,14 @@ function TenorComparison({ onBack, onSelected, equityChosen, onEquityDone, onCha
                   <label
                     key={o.tenor_months}
                     className={cn(
-                      'relative flex cursor-pointer flex-col rounded-md border p-4 transition-colors focus-within:ring-2 focus-within:ring-focus',
-                      checked ? 'border-gold bg-gold-soft/40' : 'border-border-strong hover:bg-surface-2',
+                      'relative flex cursor-pointer flex-col rounded-lg border p-4 transition-colors focus-within:ring-2 focus-within:ring-focus',
+                      checked ? 'border-gold bg-gold-soft/60 shadow-[inset_0_0_0_1px_rgb(var(--color-gold))]' : 'border-border-strong bg-surface hover:bg-surface-2',
                       !o.affordable && 'cursor-not-allowed border-border bg-surface-2/50 opacity-70 hover:bg-surface-2/50',
                     )}
                   >
                     <span className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-2.5">
-                        <input type="radio" name="tenor" className="h-4 w-4 accent-[rgb(var(--color-gold))]" checked={checked} disabled={!o.affordable} onChange={() => setTenor(o.tenor_months)} />
+                        <input type="radio" name="tenor" className="h-4 w-4 accent-[rgb(var(--color-ink))]" checked={checked} disabled={!o.affordable} onChange={() => setTenor(o.tenor_months)} />
                         <span className="text-sm font-semibold text-fg">{o.tenor_months} months</span>
                       </span>
                       <span className="text-right text-xs text-muted">{pct(o.annual_profit_rate_percent)} p.a. · {pct(o.markup_percent_total)} total</span>

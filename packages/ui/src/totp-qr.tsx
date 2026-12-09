@@ -11,7 +11,7 @@ export function TotpQr({ uri, className = '' }: { uri: string; className?: strin
   const [svg, setSvg] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    qrToSvg(uri, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#0c0c0d', light: '#ffffff' } })
+    qrToSvg(uri, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#111111', light: '#ffffff' } })
       .then((s) => live && setSvg(s))
       .catch(() => live && setSvg(null));
     return () => {

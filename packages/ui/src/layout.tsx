@@ -3,27 +3,57 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { cn } from './primitives';
 
+export const BRAND_LOGO = {
+  onLight: '/brand/alternative-bank-logo-light.png',
+  onDark: '/brand/alternative-bank-logo-dark.png',
+} as const;
+
 /**
- * Pay with ARAF wordmark. This is a neutral product wordmark created for the build — it is
- * NOT The Alternative Bank's official logo, which must be supplied by the Bank (DECISIONS.md D-004).
+ * The Alternative Bank logo with the Pay with ARAF product label. Each app serves the two logo
+ * files from `public/brand/`. `tone="onDark"` always uses the light-on-dark artwork (for the
+ * staff portals' black navigation rail); the default follows the page theme.
  */
-export function Logo({ product, compact, className }: { product?: string; compact?: boolean; className?: string }) {
+export function Logo({
+  product,
+  compact,
+  tone = 'auto',
+  className,
+}: {
+  product?: string;
+  compact?: boolean;
+  tone?: 'auto' | 'onDark';
+  className?: string;
+}) {
+  const onDark = tone === 'onDark';
+  const img = (src: string, cls?: string) => (
+    // eslint-disable-next-line @next/next/no-img-element -- static brand asset, served by every app
+    <img src={src} alt="The Alternative Bank" width={236} height={112} decoding="async" className={cn(compact ? 'h-9' : 'h-11', 'w-auto shrink-0', cls)} />
+  );
   return (
     <span className={cn('inline-flex items-center gap-2.5', className)}>
-      <svg viewBox="0 0 32 32" className="h-8 w-8 shrink-0" aria-hidden="true">
-        <rect width="32" height="32" rx="7" className="fill-ink" />
-        <path d="M8 23V15a8 8 0 0 1 16 0v8" fill="none" strokeWidth="2.6" strokeLinecap="round" className="stroke-gold" />
-        <path d="M12.5 23v-7a3.5 3.5 0 0 1 7 0v7" fill="none" strokeWidth="2.2" strokeLinecap="round" className="stroke-ink-contrast" />
-      </svg>
+      {onDark ? img(BRAND_LOGO.onDark) : (
+        <>
+          {img(BRAND_LOGO.onLight, 'dark:hidden')}
+          {img(BRAND_LOGO.onDark, 'hidden dark:block')}
+        </>
+      )}
       {!compact && (
-        <span className="flex flex-col leading-none">
-          <span className="text-[15px] font-semibold tracking-tight text-fg">
-            Pay with <span className="text-gold-strong">ARAF</span>
-            {product && <span className="ml-1.5 font-normal text-muted">{product}</span>}
-          </span>
-          <span className="mt-1 text-[10px] font-medium uppercase tracking-[0.16em] text-subtle">The Alternative Bank</span>
+        <span className={cn('flex min-w-0 flex-col border-l pl-2.5 leading-none', onDark ? 'border-white/15' : 'border-border')}>
+          <span className={cn('truncate text-[14px] font-semibold tracking-tight', onDark ? 'text-white' : 'text-fg')}>Pay with ARAF</span>
+          {product && (
+            <span className={cn('mt-1 truncate text-[10px] font-semibold uppercase tracking-[0.14em]', onDark ? 'text-sidebar-fg/80' : 'text-gold-strong')}>{product}</span>
+          )}
         </span>
       )}
+    </span>
+  );
+}
+
+/** The logo's diagonal stripes as a thin accent rule (decorative). */
+export function BrandStripe({ className, segments = 3 }: { className?: string; segments?: number }) {
+  return (
+    <span className={cn('flex h-[3px] gap-[3px]', className)} aria-hidden="true">
+      {Array.from({ length: segments }, (_, i) => <span key={i} className="flex-1 rounded-[1px] bg-gold" />)}
     </span>
   );
 }
@@ -102,7 +132,7 @@ export function AppShell({
     <nav aria-label="Main" className="space-y-5 px-3 py-4">
       {sections.map((s) => (
         <div key={s || 'main'}>
-          {s && <p className="mb-1 px-2 text-2xs font-semibold uppercase tracking-[0.14em] text-subtle">{s}</p>}
+          {s && <p className="mb-1 px-3 text-2xs font-semibold uppercase tracking-[0.14em] text-gold">{s}</p>}
           <ul className="space-y-0.5">
             {nav
               .filter((n) => (n.section ?? '') === s)
@@ -111,11 +141,13 @@ export function AppShell({
                   {renderLink(
                     n,
                     cn(
-                      'flex items-center gap-2.5 rounded-md px-2 py-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus',
-                      isActive(n.href) ? 'bg-surface-2 font-medium text-fg' : 'text-muted hover:bg-surface-2 hover:text-fg',
+                      'relative flex min-h-[40px] items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold',
+                      isActive(n.href)
+                        ? 'bg-sidebar-active font-semibold text-white before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[3px] before:rounded-full before:bg-gold'
+                        : 'text-sidebar-fg/85 hover:bg-sidebar-active hover:text-white',
                     ),
                     <>
-                      {n.icon && <span className="h-4 w-4 shrink-0 text-subtle" aria-hidden="true">{n.icon}</span>}
+                      {n.icon && <span className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true">{n.icon}</span>}
                       <span className="flex-1 truncate">{n.label}</span>
                       {n.badge}
                     </>,
@@ -135,19 +167,20 @@ export function AppShell({
         Skip to content
       </a>
       <div className="flex">
-        <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-border bg-surface lg:flex">
-          <div className="flex h-16 items-center border-b border-border px-5">
-            <Logo product={product} />
+        <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col bg-sidebar lg:flex">
+          <div className="flex flex-col gap-4 px-4 pb-2 pt-5">
+            <Logo product={product} tone="onDark" />
+            <BrandStripe />
           </div>
           <div className="flex-1 overflow-y-auto">{navList}</div>
         </aside>
         {open && (
           <div className="fixed inset-0 z-40 lg:hidden">
             <div className="absolute inset-0 bg-black/40" onClick={() => setOpen(false)} aria-hidden="true" />
-            <aside className="absolute inset-y-0 left-0 w-72 overflow-y-auto border-r border-border bg-surface">
-              <div className="flex h-16 items-center justify-between border-b border-border px-5">
-                <Logo product={product} />
-                <button type="button" onClick={() => setOpen(false)} aria-label="Close navigation" className="rounded-md p-2 text-muted hover:bg-surface-2">
+            <aside className="absolute inset-y-0 left-0 w-72 overflow-y-auto bg-sidebar">
+              <div className="flex h-16 items-center justify-between border-b border-white/10 px-5">
+                <Logo product={product} tone="onDark" />
+                <button type="button" onClick={() => setOpen(false)} aria-label="Close navigation" className="flex h-11 w-11 items-center justify-center rounded-md text-sidebar-fg hover:bg-sidebar-active">
                   ✕
                 </button>
               </div>

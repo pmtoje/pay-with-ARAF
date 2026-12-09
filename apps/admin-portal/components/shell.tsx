@@ -44,7 +44,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const actionable = pending.data?.filter((a) => a.can_decide).length ?? 0;
   const nav = navFor(can, me.sandbox, me.araf_connected).map((n) =>
     n.href === '/approvals' && actionable > 0
-      ? { ...n, badge: <span className="rounded-sm bg-gold px-1.5 py-0.5 text-2xs font-semibold tabular-nums text-white dark:text-[#0c0c0d]" aria-label={`${actionable} awaiting your decision`}>{actionable}</span> }
+      ? { ...n, badge: <span className="rounded-sm bg-gold px-1.5 py-0.5 text-2xs font-semibold tabular-nums text-[#111111]" aria-label={`${actionable} awaiting your decision`}>{actionable}</span> }
       : n,
   );
   return (
@@ -138,7 +138,7 @@ function NotificationsBell() {
     <div ref={ref} className="relative">
       <button type="button" onClick={toggle} aria-expanded={open} aria-haspopup="true" aria-label={`Notifications${unread ? `, ${unread} new` : ''}`} className="relative inline-flex h-9 w-9 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
         {Icon.bell('h-[18px] w-[18px]')}
-        {unread > 0 && <span className="absolute right-1 top-1 min-w-[16px] rounded-full bg-gold px-1 text-center text-[10px] font-semibold leading-4 text-white dark:text-[#0c0c0d]">{unread > 9 ? '9+' : unread}</span>}
+        {unread > 0 && <span className="absolute right-1 top-1 min-w-[16px] rounded-full bg-gold px-1 text-center text-[10px] font-semibold leading-4 text-[#111111]">{unread > 9 ? '9+' : unread}</span>}
       </button>
       {open && (
         <div className="absolute right-0 top-full z-40 mt-2 w-[min(24rem,calc(100vw-2rem))] rounded-lg border border-border bg-surface shadow-md">

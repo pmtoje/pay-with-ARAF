@@ -178,7 +178,7 @@ function ExceptionDialog({ exc, onClose, onChanged }: { exc: Exc | null; onClose
               <div className="grid gap-2 sm:grid-cols-2">
                 {available.map((a) => (
                   <label key={a.id} className={cn('flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2', action === a.id ? 'border-gold bg-gold-soft/50' : 'border-border hover:border-border-strong')}>
-                    <input type="radio" name="exc-action" className="mt-1 h-4 w-4 accent-[rgb(var(--color-gold))]" checked={action === a.id} onChange={() => { setAction(a.id); setConfirmClose(false); }} />
+                    <input type="radio" name="exc-action" className="mt-1 h-4 w-4 accent-[rgb(var(--color-ink))]" checked={action === a.id} onChange={() => { setAction(a.id); setConfirmClose(false); }} />
                     <span><span className={cn('block text-sm font-medium', a.id === 'CLOSE_APPLICATION' && 'text-danger')}>{a.label}</span><span className="block text-xs text-muted">{a.help}</span></span>
                   </label>
                 ))}

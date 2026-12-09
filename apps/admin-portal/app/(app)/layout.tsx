@@ -9,9 +9,9 @@ import { ErrorAlert } from '@/components/common';
 function ShellSkeleton() {
   return (
     <div className="flex min-h-screen bg-bg" role="status" aria-label="Loading your workspace">
-      <aside className="hidden w-64 shrink-0 border-r border-border bg-surface lg:block">
-        <div className="flex h-16 items-center border-b border-border px-5"><Logo product="Admin" /></div>
-        <div className="space-y-3 p-5">{Array.from({ length: 9 }, (_, i) => <Skeleton key={i} className="h-4 w-3/4" />)}</div>
+      <aside className="hidden w-64 shrink-0 bg-sidebar lg:block">
+        <div className="px-5 pb-2 pt-5"><Logo product="Admin" tone="onDark" /></div>
+        <div className="space-y-3 p-5">{Array.from({ length: 9 }, (_, i) => <Skeleton key={i} className="h-4 w-3/4 opacity-20" />)}</div>
       </aside>
       <div className="flex-1">
         <div className="h-16 border-b border-border bg-surface" />

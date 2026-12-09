@@ -68,8 +68,8 @@ export function useArafCheckout() {
 /** The standard call to action on a payment screen. */
 export function BnplButton({ onClick, loading, className, label = BNPL_LABEL, type = 'button' }: { onClick?: () => void; loading?: boolean; className?: string; label?: string; type?: 'button' | 'submit' }) {
   return (
-    <button type={type} onClick={onClick} disabled={loading} aria-busy={loading || undefined} className={cn('inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-lg bg-[#0c0c0d] px-5 text-[15px] font-semibold text-white transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b08a2e] focus-visible:ring-offset-2 disabled:opacity-70', className)}>
-      <span aria-hidden="true" className="grid h-[22px] w-[22px] place-items-center rounded-md bg-[#b08a2e] text-[13px] font-extrabold text-[#0c0c0d]">
+    <button type={type} onClick={onClick} disabled={loading} aria-busy={loading || undefined} className={cn('inline-flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-lg bg-[#111111] px-5 text-[15px] font-semibold text-white transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b39d54] focus-visible:ring-offset-2 disabled:opacity-70', className)}>
+      <span aria-hidden="true" className="grid h-[22px] w-[22px] place-items-center rounded-md bg-[#b39d54] text-[13px] font-extrabold text-[#111111]">
         A
       </span>
       {loading ? 'Opening secure checkout…' : label}

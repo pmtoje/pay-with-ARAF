@@ -21,9 +21,10 @@ module.exports = {
         danger: { DEFAULT: c('danger'), soft: c('danger-soft') },
         info: { DEFAULT: c('info'), soft: c('info-soft') },
         focus: c('focus'),
+        sidebar: { DEFAULT: c('sidebar'), fg: c('sidebar-fg'), active: c('sidebar-active') },
       },
       fontFamily: {
-        sans: ['"Inter Variable"', 'Inter', 'ui-sans-serif', 'system-ui', '-apple-system', '"Segoe UI"', 'Roboto', 'Arial', 'sans-serif'],
+        sans: ['"DM Sans Variable"', '"DM Sans"', 'ui-sans-serif', 'system-ui', '-apple-system', '"Segoe UI"', 'Roboto', 'Arial', 'sans-serif'],
         mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
       },
       borderRadius: { sm: 'var(--radius-sm)', md: 'var(--radius-md)', lg: 'var(--radius-lg)' },

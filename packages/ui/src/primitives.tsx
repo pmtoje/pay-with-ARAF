@@ -25,7 +25,7 @@ type ButtonSize = 'sm' | 'md' | 'lg';
 
 const buttonVariants: Record<ButtonVariant, string> = {
   primary: 'bg-ink text-ink-contrast hover:opacity-90 border border-transparent',
-  gold: 'bg-gold text-white hover:bg-gold-strong border border-transparent dark:text-[#0c0c0d]',
+  gold: 'bg-gold text-[#111111] hover:brightness-95 border border-transparent',
   secondary: 'bg-surface text-fg border border-border-strong hover:bg-surface-2',
   ghost: 'bg-transparent text-fg border border-transparent hover:bg-surface-2',
   danger: 'bg-danger text-white hover:opacity-90 border border-transparent',
@@ -134,7 +134,7 @@ export function Checkbox({ label, description, className, ...rest }: InputHTMLAt
   const id = useId();
   return (
     <div className={cn('flex items-start gap-3', className)}>
-      <input id={id} type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 rounded border-border-strong accent-[rgb(var(--color-gold))] focus:ring-2 focus:ring-focus" {...rest} />
+      <input id={id} type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 rounded border-border-strong accent-[rgb(var(--color-ink))] focus:ring-2 focus:ring-focus" {...rest} />
       <label htmlFor={id} className="text-sm leading-relaxed text-fg">
         {label}
         {description && <span className="mt-0.5 block text-xs text-muted">{description}</span>}
@@ -448,7 +448,7 @@ export function Stepper({ steps, current }: { steps: StepperStep[]; current: num
         const state = i < current ? 'done' : i === current ? 'current' : 'todo';
         return (
           <li key={s.id} className="flex min-w-0 flex-1 flex-col gap-1.5" aria-current={state === 'current' ? 'step' : undefined}>
-            <span className={cn('h-1 w-full rounded-full', state === 'todo' ? 'bg-border' : 'bg-gold')} />
+            <span className={cn('h-1 w-full rounded-[1px]', state === 'todo' ? 'bg-border' : 'bg-gold')} />
             <span className={cn('truncate text-2xs font-medium sm:text-xs', state === 'todo' ? 'text-subtle' : 'text-fg')}>
               <span className="sr-only">{state === 'done' ? 'Completed: ' : state === 'current' ? 'Current: ' : 'Upcoming: '}</span>
               {s.label}

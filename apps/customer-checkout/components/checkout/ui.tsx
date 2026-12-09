@@ -88,11 +88,11 @@ export function ChoiceCard({ name, value, checked, onChange, title, description,
     <label
       className={cn(
         'flex min-h-[44px] cursor-pointer items-start gap-3 rounded-md border px-4 py-3.5 transition-colors focus-within:ring-2 focus-within:ring-focus',
-        checked ? 'border-gold bg-gold-soft/40' : 'border-border-strong hover:bg-surface-2',
+        checked ? 'border-gold bg-gold-soft/60' : 'border-border-strong hover:bg-surface-2',
         disabled && 'cursor-not-allowed opacity-60 hover:bg-transparent',
       )}
     >
-      <input type="radio" name={name} value={value} checked={checked} disabled={disabled} onChange={() => onChange(value)} className="mt-1 h-4 w-4 shrink-0 accent-[rgb(var(--color-gold))]" />
+      <input type="radio" name={name} value={value} checked={checked} disabled={disabled} onChange={() => onChange(value)} className="mt-1 h-4 w-4 shrink-0 accent-[rgb(var(--color-ink))]" />
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-2 text-sm font-semibold text-fg">
           {title}
@@ -113,7 +113,7 @@ export function MerchantLink({ href, children, variant = 'secondary', block, rea
   const url = safeHref(href);
   const styles = {
     primary: 'bg-ink text-ink-contrast hover:opacity-90 border-transparent',
-    gold: 'bg-gold text-white hover:bg-gold-strong border-transparent dark:text-[#0c0c0d]',
+    gold: 'bg-gold text-[#111111] hover:brightness-95 border-transparent',
     secondary: 'bg-surface text-fg border-border-strong hover:bg-surface-2',
   }[variant];
   if (isEmbedded()) {

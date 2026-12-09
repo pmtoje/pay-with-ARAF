@@ -33,10 +33,10 @@ also carries `environment` (defence in depth).
 **Consequences.** Sandbox activity can never touch production records; partner master data is
 provisioned per deployment.
 
-### D-004 — Provisional brand identity — **NEEDS BANK DECISION (Brand/Marketing)**
-No official brand assets were supplied. Colours (`packages/design-tokens/tokens.css`) are
-documented placeholders inspired by a black/gold/white identity, and the "Pay with ARAF"
-mark is a neutral product wordmark, **not** the Bank's logo. Replace with official assets.
+### D-004 — Provisional brand identity — **superseded in part by D-040; colours still NEED BANK CONFIRMATION**
+No brand guidelines were supplied. The placeholder wordmark is replaced by The Alternative Bank's logo
+(D-040). The colour values are taken from the logo artwork, not from a guidelines document, and still
+need confirming by Brand/Marketing.
 
 ### D-005 — Score bands (proposed) — **NEEDS BANK DECISION (Credit Risk)**
 280–529 Poor (decline), 530–619 Fair (enhanced assessment), 620–800 Good (proceed). Values
@@ -392,3 +392,18 @@ Business owners are now assessed by the engine: existing obligations plus the pr
 may not exceed 10% of average monthly turnover from the 12-month Periculum analysis. Unreliable
 statements or unverified turnover still go to manual review. Affordability is never computed
 without a completed SeedFi credit check. Values are PROPOSED, not approved policy.
+
+### D-040 — Alternative Bank look and feel across the apps
+Requested by the business ("redesign the look and feel… use the Alternative Bank's logo"); the design was
+shown and approved before implementation.
+* **Logo:** The Alternative Bank logo replaces the neutral "Pay with ARAF" wordmark in every app header,
+  with "Pay with ARAF" and the app name beside it. The light-on-dark version is used on the staff portals'
+  black navigation rail and in dark mode. Files: `apps/*/public/brand/alternative-bank-logo-{light,dark}.png`.
+* **Colour:** warm canvas `#F7F6F2`, ink `#111111` for primary actions, logo gold `#B39D54` for fills,
+  rules and the selected state only. Gold text uses `#7D6B2F`, because `#B39D54` does not reach 4.5:1 on
+  white. Gold buttons use ink text for the same reason, in the apps and in the merchant SDK button.
+* **Type:** DM Sans replaces Inter (self-hosted through `@fontsource-variable/dm-sans`; the CSP is unchanged).
+* **Admin and partner portals:** a black navigation rail with gold section labels and a gold marker on the
+  current page.
+* Colour values are sampled from the logo, not from brand guidelines: Brand/Marketing should confirm them
+  (D-004).

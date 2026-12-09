@@ -85,7 +85,7 @@ export function SandboxTools() {
         aria-controls="sandbox-tools"
         className="fixed bottom-3 right-3 z-40 inline-flex h-11 items-center gap-2 rounded-md border border-warning/40 bg-warning-soft px-2.5 sm:bottom-4 sm:right-4 sm:px-4 text-sm font-semibold text-warning focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
       >
-        <span className="rounded-sm bg-warning px-1.5 py-0.5 text-2xs font-bold uppercase tracking-wider text-white dark:text-[#0c0c0d]">Sandbox</span>
+        <span className="rounded-sm bg-warning px-1.5 py-0.5 text-2xs font-bold uppercase tracking-wider text-white dark:text-[#111111]">Sandbox</span>
         <span className="hidden sm:inline">Tools</span>
         <span className="sr-only sm:hidden">tools</span>
       </button>

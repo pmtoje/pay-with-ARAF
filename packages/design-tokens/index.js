@@ -1,5 +1,7 @@
-/** Token values for non-CSS consumers (e.g. emails, PDFs). Provisional — see tokens.css. */
+/** Token values for non-CSS consumers (e.g. emails, PDFs). Sampled from the logo — see tokens.css. */
 module.exports = {
-  brand: { ink: '#0C0C0D', gold: '#B08A2E', goldStrong: '#8C6C1E', goldSoft: '#F6EFD9', white: '#FFFFFF', canvas: '#FAF9F6' },
+  brand: { ink: '#111111', gold: '#B39D54', goldStrong: '#7D6B2F', goldSoft: '#F4EFDF', white: '#FFFFFF', canvas: '#F7F6F2' },
+  font: 'DM Sans',
+  logo: { onLight: '/brand/alternative-bank-logo-light.png', onDark: '/brand/alternative-bank-logo-dark.png' },
   provisional: true,
 };

@@ -221,7 +221,7 @@ function InviteDialog({ open, roles, onClose, onInvited }: { open: boolean; role
             <div className="mt-2 grid gap-2 sm:grid-cols-2">
               {roles.map((r) => (
                 <label key={r.code} className={cn('flex cursor-pointer gap-3 rounded-md border px-3 py-3 transition-colors focus-within:ring-2 focus-within:ring-focus', role === r.code ? 'border-gold bg-gold-soft/40' : 'border-border hover:bg-surface-2')}>
-                  <input type="radio" name="role" value={r.code} checked={role === r.code} onChange={() => setRole(r.code)} className="mt-0.5 h-4 w-4 accent-[rgb(var(--color-gold))]" />
+                  <input type="radio" name="role" value={r.code} checked={role === r.code} onChange={() => setRole(r.code)} className="mt-0.5 h-4 w-4 accent-[rgb(var(--color-ink))]" />
                   <span>
                     <span className="block text-sm font-medium text-fg">{r.name}</span>
                     <span className="block text-xs text-muted">{r.description}</span>

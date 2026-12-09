@@ -248,7 +248,7 @@ export function Milestones({ app }: { app: AppDetail }) {
         <li key={s.label} className="relative bg-surface px-3.5 py-3">
           <span className={cn('absolute inset-x-0 top-0 h-[3px]', s.state === 'done' ? 'bg-success' : s.state === 'current' ? 'bg-gold' : s.state === 'failed' ? 'bg-danger' : 'bg-transparent')} aria-hidden="true" />
           <p className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wide text-subtle">
-            <span className={cn('flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold', s.state === 'done' ? 'bg-success text-white' : s.state === 'failed' ? 'bg-danger text-white' : s.state === 'current' ? 'bg-gold text-white' : 'border border-border-strong text-subtle')}>
+            <span className={cn('flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold', s.state === 'done' ? 'bg-success text-white' : s.state === 'failed' ? 'bg-danger text-white' : s.state === 'current' ? 'bg-gold text-[#111111]' : 'border border-border-strong text-subtle')}>
               {s.state === 'done' ? '✓' : s.state === 'failed' ? '!' : i + 1}
             </span>
             {s.label}

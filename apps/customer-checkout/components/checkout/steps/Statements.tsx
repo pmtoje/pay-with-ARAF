@@ -133,7 +133,7 @@ export function StatementsStep() {
             }}
             onDragLeave={() => setDragging(false)}
             onDrop={onDrop}
-            className={cn('rounded-md border-2 border-dashed px-4 py-6 text-center transition-colors', dragging ? 'border-gold bg-gold-soft/40' : 'border-border-strong')}
+            className={cn('rounded-md border-2 border-dashed px-4 py-6 text-center transition-colors', dragging ? 'border-gold bg-gold-soft/60' : 'border-border-strong')}
           >
             <input ref={inputRef} id="statement-file" type="file" accept="application/pdf,.pdf" className="sr-only" onChange={(e) => { void choose(e.target.files?.[0]); e.target.value = ''; }} />
             {file ? (

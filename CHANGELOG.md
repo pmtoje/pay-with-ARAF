@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.0 — 2026-12-09
+### Changed
+- Alternative Bank look and feel across all five apps (D-040):
+  - The Alternative Bank logo in every header, with a light-on-dark version for dark mode and the staff
+    portals' navigation rail.
+  - New palette: warm canvas, ink primary actions, logo gold (#B39D54) for accents; gold text and buttons
+    keep AA contrast.
+  - DM Sans replaces Inter.
+  - Admin and partner portals get a black navigation rail.
+  - The merchant SDK's gold button uses dark text and the new gold.
+
 ## 0.8.1 — 2026-12-01
 ### Changed
 - The Super Admin is the highest approving authority for staff users and partner set-up (D-039): staff

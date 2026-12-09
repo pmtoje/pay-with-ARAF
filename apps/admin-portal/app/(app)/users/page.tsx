@@ -170,7 +170,7 @@ function RoleDialog({ target, roles, onClose, onDone }: { target: Staff | 'new' 
           <div className="grid max-h-72 gap-1.5 overflow-y-auto rounded-md border border-border p-2 sm:grid-cols-2">
             {roles.map((r) => (
               <label key={r.code} className={cn('flex cursor-pointer items-start gap-2 rounded px-2 py-1.5 hover:bg-surface-2', selected.includes(r.code) && 'bg-gold-soft/50')}>
-                <input type="checkbox" className="mt-0.5 h-4 w-4 accent-[rgb(var(--color-gold))]" checked={selected.includes(r.code)} onChange={(e) => setSelected(e.target.checked ? [...selected, r.code] : selected.filter((x) => x !== r.code))} />
+                <input type="checkbox" className="mt-0.5 h-4 w-4 accent-[rgb(var(--color-ink))]" checked={selected.includes(r.code)} onChange={(e) => setSelected(e.target.checked ? [...selected, r.code] : selected.filter((x) => x !== r.code))} />
                 <span><span className="block text-sm font-medium">{r.name}</span><span className="block text-2xs text-muted">{r.permissions.length} permissions</span></span>
               </label>
             ))}

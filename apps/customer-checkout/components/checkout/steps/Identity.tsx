@@ -307,7 +307,7 @@ export function IdentityStep() {
               </p>
               <div className="flex gap-3">
                 {(['female', 'male'] as const).map((g) => (
-                  <label key={g} className={`flex h-11 flex-1 cursor-pointer items-center justify-center rounded-md border text-sm font-medium ${gender === g ? 'border-gold bg-gold-soft/40 text-fg' : 'border-border-strong text-muted'}`}>
+                  <label key={g} className={`flex h-11 flex-1 cursor-pointer items-center justify-center rounded-md border text-sm font-medium ${gender === g ? 'border-gold bg-gold-soft/60 text-fg' : 'border-border-strong text-muted'}`}>
                     <input type="radio" name="gender" value={g} checked={gender === g} onChange={() => setGender(g)} className="sr-only" />
                     {g === 'female' ? 'Female' : 'Male'}
                   </label>

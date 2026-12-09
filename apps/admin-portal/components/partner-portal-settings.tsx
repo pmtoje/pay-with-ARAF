@@ -95,7 +95,7 @@ export function PartnerPortalSettings({ partnerId, partnerName, view, onChanged 
             </div>
             <div>
               <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-subtle">Preview</p>
-              <BnplButtonPreview label={label} className={s.checkout_button.theme === 'gold' ? '!bg-[#b08a2e]' : ''} />
+              <BnplButtonPreview label={label} theme={s.checkout_button.theme === 'gold' ? 'gold' : 'dark'} />
               <p className="mt-2 text-xs text-muted">The wording “Buy Now Pay Later with AltBank” is fixed by the Bank.</p>
             </div>
           </fieldset>

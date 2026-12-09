@@ -42,9 +42,9 @@
     var b = h('button', { type: 'button', 'data-araf-button': '1' }, {
       display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '10px', width: opts.block === false ? 'auto' : '100%',
       minHeight: '48px', padding: '0 20px', border: '0', borderRadius: '10px', cursor: 'pointer',
-      background: opts.theme === 'gold' ? '#b08a2e' : '#0c0c0d', color: '#fff', font: '600 15px/1.2 system-ui, -apple-system, Segoe UI, Roboto, sans-serif',
+      background: opts.theme === 'gold' ? '#b39d54' : '#111111', color: opts.theme === 'gold' ? '#111111' : '#fff', font: '600 15px/1.2 system-ui, -apple-system, Segoe UI, Roboto, sans-serif',
     });
-    var mark = h('span', { 'aria-hidden': 'true' }, { display: 'inline-grid', placeItems: 'center', width: '22px', height: '22px', borderRadius: '6px', background: '#b08a2e', color: '#0c0c0d', fontWeight: '800', fontSize: '13px' });
+    var mark = h('span', { 'aria-hidden': 'true' }, { display: 'inline-grid', placeItems: 'center', width: '22px', height: '22px', borderRadius: '6px', background: opts.theme === 'gold' ? '#111111' : '#b39d54', color: opts.theme === 'gold' ? '#b39d54' : '#111111', fontWeight: '800', fontSize: '13px' });
     mark.textContent = 'A';
     var text = h('span');
     text.textContent = opts.label || LABEL;

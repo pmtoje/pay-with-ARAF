@@ -74,7 +74,7 @@ export function EnhancedReviewStep() {
                 ['BUSINESS', 'I run my own business'],
               ] as const
             ).map(([v, label]) => (
-              <label key={v} className={`flex h-12 cursor-pointer items-center justify-center rounded-md border text-sm font-medium ${earns === v ? 'border-gold bg-gold-soft/40 text-fg' : 'border-border-strong text-muted'}`}>
+              <label key={v} className={`flex h-12 cursor-pointer items-center justify-center rounded-md border text-sm font-medium ${earns === v ? 'border-gold bg-gold-soft/60 text-fg' : 'border-border-strong text-muted'}`}>
                 <input type="radio" name="earns" value={v} checked={earns === v} onChange={() => setEarns(v)} className="sr-only" />
                 {label}
               </label>

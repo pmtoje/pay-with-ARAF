@@ -201,7 +201,7 @@ function DecisionForm({ r, onDone }: { r: ReviewDetail; onDone: () => void }) {
           <div className="grid gap-2">
             {DECISIONS.map((d) => (
               <label key={d.id} className={cn('flex cursor-pointer items-start gap-3 rounded-md border px-3 py-2.5', decision === d.id ? 'border-gold bg-gold-soft/50' : 'border-border hover:border-border-strong')}>
-                <input type="radio" name="decision" value={d.id} checked={decision === d.id} onChange={() => setDecision(d.id)} className="mt-1 h-4 w-4 accent-[rgb(var(--color-gold))]" />
+                <input type="radio" name="decision" value={d.id} checked={decision === d.id} onChange={() => setDecision(d.id)} className="mt-1 h-4 w-4 accent-[rgb(var(--color-ink))]" />
                 <span>
                   <span className="block text-sm font-medium">{d.label}</span>
                   <span className="block text-xs text-muted">{d.help}</span>

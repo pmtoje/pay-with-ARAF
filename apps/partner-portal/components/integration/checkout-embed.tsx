@@ -40,7 +40,7 @@ export function CheckoutEmbed({ data }: { data: Integration }) {
                   <span className="font-semibold text-fg">{c.button_label}</span>
                   <span className="mt-0.5 block text-xs text-muted">Non-interest (Murabaha) financing by The Alternative Bank, subject to approval.</span>
                 </div>
-                <BnplButtonPreview label={previewLabel} className={btn.theme === 'gold' ? '!bg-[#b08a2e]' : ''} />
+                <BnplButtonPreview label={previewLabel} theme={btn.theme === 'gold' ? 'gold' : 'dark'} />
               </div>
               <p className="mt-3 text-xs text-muted">Style set by the Bank for your account ({btn.theme}{btn.show_amount ? ', amount shown' : ''}). {btn.show_amount ? `Show the cart amount on the button, e.g. “${c.button_label} — ₦645,000”.` : ''}</p>
             </div>
