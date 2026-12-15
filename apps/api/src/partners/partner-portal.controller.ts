@@ -208,7 +208,10 @@ export class PartnerPortalController {
   async integration(@Ctx() req: AuthedRequest) {
     const partner = await this.prisma.partner.findUniqueOrThrow({ where: { id: this.pid(req) } });
     const config = await this.prisma.partnerConfiguration.findFirst({ where: { partnerId: partner.id, status: 'ACTIVE' } });
-    const domains = await this.prisma.partnerDomain.findMany({ where: { partnerId: partner.id, approved: true } });
+    const domains = await this.prisma.partnerDomain.findMany({
+      where: { partnerId: partner.id, environment: this.config.PLATFORM_ENVIRONMENT, kind: 'RETURN_URL_ORIGIN' },
+      orderBy: { createdAt: 'desc' },
+    });
     return {
       partner: { id: partner.id, code: partner.partnerCode, name: partner.tradingName, status: partner.status },
       environment: this.config.PLATFORM_ENVIRONMENT,
@@ -216,7 +219,8 @@ export class PartnerPortalController {
       production_available: this.config.LIVE_OPERATIONS_ENABLED && partner.status === 'PRODUCTION_ACTIVE',
       credentials: await this.partners.listCredentials(partner.id),
       webhook_endpoints: await this.partners.listWebhookEndpoints(partner.id),
-      approved_return_origins: domains.filter((d) => d.kind === 'RETURN_URL_ORIGIN').map((d) => d.value),
+      approved_return_origins: domains.filter((d) => d.approved).map((d) => d.value),
+      pending_return_origins: domains.filter((d) => !d.approved).map((d) => d.value),
       // Embedded checkout: the SDK and the websites allowed to show the Bank's checkout in a panel.
       checkout: {
         sdk_url: `${this.config.CHECKOUT_BASE_URL}/v1/araf.js`,
@@ -224,7 +228,7 @@ export class PartnerPortalController {
         button_label: 'Buy Now Pay Later with AltBank',
         button: effectivePortalSettings(partner.portalSettings).checkout_button,
         support: effectivePortalSettings(partner.portalSettings).support,
-        embed_origins: domains.filter((d) => d.kind === 'RETURN_URL_ORIGIN' && d.environment === this.config.PLATFORM_ENVIRONMENT).map((d) => d.value),
+        embed_origins: domains.filter((d) => d.approved).map((d) => d.value),
       },
       configuration: config ? this.partners.presentConfig(config) : null,
       event_types: Object.entries(WEBHOOK_EVENT_TYPES).map(([type, description]) => ({ type, description })),
