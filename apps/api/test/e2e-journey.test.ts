@@ -57,6 +57,50 @@ describe('Pay with ARAF — end-to-end sandbox lifecycle', () => {
     expect(integration.body.checkout.embed_origins).not.toContain(pendingOrigin);
   });
 
+  it('configuration approval activates only origins attached to that configuration and environment', async () => {
+    const suffix = Date.now();
+    const newSandboxOrigin = `https://checkout-${suffix}.example`;
+    const pendingProductionOrigin = `https://pending-production-${suffix}.example`;
+    const pendingWebsiteOrigin = `https://pending-website-${suffix}.example`;
+    await h.prisma.partnerDomain.createMany({
+      data: [
+        { partnerId: mall.id, environment: 'PRODUCTION', kind: 'RETURN_URL_ORIGIN', value: pendingProductionOrigin, approved: false },
+        { partnerId: mall.id, environment: 'SANDBOX', kind: 'WEBSITE', value: pendingWebsiteOrigin, approved: false },
+      ],
+    });
+
+    const active = await h.prisma.partnerConfiguration.findFirstOrThrow({ where: { partnerId: mall.id, status: 'ACTIVE' } });
+    const maker = await staff(h, 'onboarding');
+    const checker = await staff(h, 'partner.approver');
+    const proposed = await maker.post(`/api/admin/partners/${mall.id}/configuration`, {
+      min_transaction_naira: Number(active.minTransactionKobo) / 100,
+      max_transaction_naira: Number(active.maxTransactionKobo) / 100,
+      permitted_products: active.permittedProducts,
+      permitted_tenors: active.permittedTenors,
+      eligible_categories: active.eligibleCategories,
+      application_expiry_minutes: active.applicationExpiryMinutes,
+      order_reservation_minutes: active.orderReservationMinutes,
+      partial_financing_enabled: active.partialFinancingEnabled,
+      annual_profit_rate_percent: active.annualProfitRateBps / 100,
+      merchant_fee_percent: active.merchantFeeBps / 100,
+      allow_multiple_vendors: active.allowMultipleVendors,
+      settlement_arrangement: active.settlementArrangement,
+      return_url_origins: [newSandboxOrigin],
+    });
+    expect(proposed.status, JSON.stringify(proposed.body)).toBe(201);
+
+    const pending = (await checker.get(`/api/admin/approvals?status=PENDING&partner_id=${mall.id}`)).body as Array<{ id: string; type: string; resource_id: string }>;
+    const approval = pending.find((item) => item.type === 'PARTNER_CONFIG' && item.resource_id === proposed.body.id);
+    expect(approval).toBeTruthy();
+    const decision = await checker.post(`/api/admin/approvals/${approval!.id}/decide`, { decision: 'APPROVE', comment: 'Approve sandbox checkout origin' });
+    expect(decision.status, JSON.stringify(decision.body)).toBe(200);
+
+    const domains = await h.prisma.partnerDomain.findMany({ where: { partnerId: mall.id } });
+    expect(domains.find((d) => d.value === newSandboxOrigin)?.approved).toBe(true);
+    expect(domains.find((d) => d.value === pendingProductionOrigin)?.approved).toBe(false);
+    expect(domains.find((d) => d.value === pendingWebsiteOrigin)?.approved).toBe(false);
+  });
+
   it('1–8. partner creates an idempotent, validated checkout session', async () => {
     const body = cart(ORDER);
     const key = `idem-${Date.now()}`;
