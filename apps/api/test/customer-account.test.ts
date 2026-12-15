@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createHarness, drain, type Harness } from './harness';
@@ -5,8 +7,12 @@ import { acceptWithSignoff, cart, createCheckout, monoStatement, onboardPartner,
 import { AccountService } from '../src/customer-account/account.service';
 import { CryptoService } from '../src/common/crypto.service';
 
-const BVN = '22200000001';
-const DOB = '1990-04-12';
+// 22200000002 is reserved for this suite: other API tests share a database and also
+// register 22200000001, so source attribution must not depend on test-file order.
+const BVN = '22200000002';
+const DOB = '1993-09-03';
+const OTHER_BVN = '22200000001';
+const OTHER_DOB = '1990-04-12';
 
 /** ARAF customer registration, cross-merchant identity, dashboard access, sign-off and isolation. */
 describe('ARAF customer accounts', () => {
@@ -96,6 +102,31 @@ describe('ARAF customer accounts', () => {
     expect(links.map((l) => l.partnerId).sort()).toEqual([mallA.id, mallB.id].sort());
   });
 
+  it('2b · the legacy attribution migration recovers the first merchant and all merchant relationships', async () => {
+    // Simulate pre-feature customer rows: the linked applications remain, but the new attribution tables are empty.
+    await h.prisma.customerAcquisition.delete({ where: { customerId } });
+    await h.prisma.customerMerchantRelationship.deleteMany({ where: { customerId } });
+
+    const migration = readFileSync(
+      resolve(__dirname, '../../../packages/database/prisma/migrations/20261215120000_backfill_customer_attribution/migration.sql'),
+      'utf8',
+    );
+    const statements = migration.split(/;\s*(?=\r?\n|$)/).map((statement) => statement.trim()).filter(Boolean);
+    for (const statement of statements) await h.prisma.$executeRawUnsafe(statement);
+
+    const applications = await h.prisma.financingApplication.findMany({
+      where: { customerId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, partnerId: true, checkoutSessionId: true },
+    });
+    const acquisition = await h.prisma.customerAcquisition.findUniqueOrThrow({ where: { customerId } });
+    expect(acquisition.partnerId).toBe(applications[0].partnerId);
+    expect(acquisition.firstApplicationId).toBe(applications[0].id);
+    expect(acquisition.originCheckoutSessionId).toBe(applications[0].checkoutSessionId);
+    const relationships = await h.prisma.customerMerchantRelationship.findMany({ where: { customerId } });
+    expect(relationships.map((row) => row.partnerId).sort()).toEqual([...new Set(applications.map((app) => app.partnerId))].sort());
+  });
+
   it('4 · merchant metrics are scoped to the merchant and expose no customer rows', async () => {
     const a = await accounts.partnerMetrics(mallA.id, 'SANDBOX');
     const b = await accounts.partnerMetrics(mallB.id, 'SANDBOX');
@@ -104,7 +135,8 @@ describe('ARAF customer accounts', () => {
     expect(b.returning_araf_customers).toBeGreaterThanOrEqual(1);
     const viaPortal = await mallB.portal.get('/api/partner-portal/customer-metrics');
     expect(viaPortal.status, JSON.stringify(viaPortal.body)).toBe(200);
-    expect(JSON.stringify(viaPortal.body)).not.toMatch(/bvn|customerId|firstName/i);
+    expect(JSON.stringify(viaPortal.body)).not.toContain(BVN);
+    expect(JSON.stringify(viaPortal.body)).not.toMatch(/customerId|firstName|lastName|phoneEncrypted/i);
   });
 
   describe('dashboard login (passwordless) and isolation', () => {
@@ -162,15 +194,15 @@ describe('ARAF customer accounts', () => {
     it('8 · another customer cannot read this customer’s acceptance record by guessing the reference (404, not 403)', async () => {
       const mine = await h.prisma.financingApplication.findFirstOrThrow({ where: { customerId } });
       const { c } = await checkout(mallA, `ACC-${Date.now()}-OTHER`);
-      expect((await verifyIdentity(h, c, '22200000002', '1993-09-03')).status).toBeLessThan(500);
+      expect((await verifyIdentity(h, c, OTHER_BVN, OTHER_DOB)).status).toBeLessThan(500);
       const other = await h.prisma.financingApplication.findFirstOrThrow({ where: { checkoutSessionId: c.sessionId } });
       expect(other.customerId).not.toBe(customerId);
       const otherCustomer = await h.prisma.customer.findUniqueOrThrow({ where: { id: other.customerId! } });
       const phone = h.app.get(CryptoService).decrypt(otherCustomer.phoneEncrypted!, `customer-phone:${otherCustomer.id}`);
-      await request(h.http).post('/api/customer/auth/otp/request').send({ bvn: '22200000002' });
+      await request(h.http).post('/api/customer/auth/otp/request').send({ bvn: OTHER_BVN });
       const msg = await h.prisma.sandboxMessage.findFirstOrThrow({ where: { destination: phone, body: { contains: 'sign-in code' } }, orderBy: { createdAt: 'desc' } });
       const a = agent();
-      expect((await a.post('/api/customer/auth/otp/verify').send({ bvn: '22200000002', code: /code is (\d{6})/.exec(msg.body)![1] })).status).toBe(200);
+      expect((await a.post('/api/customer/auth/otp/verify').send({ bvn: OTHER_BVN, code: /code is (\d{6})/.exec(msg.body)![1] })).status).toBe(200);
       const res = await a.get(`/api/customer/applications/${mine.reference}/acceptance-record`);
       expect(res.status).toBe(404);
     });
@@ -248,6 +280,22 @@ describe('ARAF customer accounts', () => {
     const m = await accounts.adminMetrics({});
     expect(m.total_registered_customers).toBeGreaterThanOrEqual(2);
     expect(Object.keys(m.definitions).length).toBeGreaterThan(5);
-    expect(JSON.stringify(m)).not.toMatch(/bvn|firstName/i);
+    // BVN may appear in safe explanatory prose; assert that identifiers/PII are not returned.
+    expect(JSON.stringify(m)).not.toContain(BVN);
+    expect(JSON.stringify(m)).not.toMatch(/customerId|firstName|lastName|phoneEncrypted/i);
+    expect(Object.keys(m).sort()).toEqual([
+      'application_to_approval_conversion_percent',
+      'application_to_booking_conversion_percent',
+      'definitions',
+      'incomplete_registrations',
+      'new_registrations',
+      'newly_opened_altbank_accounts',
+      'registration_to_application_conversion_percent',
+      'registrations_by_partner',
+      'repeat_financing_customers',
+      'returning_cross_merchant_customers',
+      'total_registered_customers',
+      'verified_registrations',
+    ]);
   });
 });

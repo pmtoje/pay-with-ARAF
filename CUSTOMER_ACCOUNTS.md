@@ -24,11 +24,14 @@ Merchant website account · **ARAF customer** (`customers.customerCode`, `ARAF-C
 a merchant is not ARAF registration; ARAF registration does not open a bank account. The ARAF customer ID never changes
 when a bank account is opened (account opening only links a `CustomerAccount` to the same customer).
 
-## 3. Data model (migration `20261214120000_araf_customer_accounts`)
+## 3. Data model (migrations `20261214120000_araf_customer_accounts`, `20261215120000_backfill_customer_attribution`)
 
 Backward compatible: adds nullable/defaulted columns and new tables only; existing rows are preserved. The migration
 back-fills `customerCode` and `registeredAt` for existing customers and **never merges** accounts (matching is only by
-the existing verified BVN blind index).
+the existing verified BVN blind index). The follow-up migration derives each legacy customer's best-known acquisition
+merchant from their earliest linked financing application and back-fills merchant relationships from application
+history. Customers with no linked application remain unattributed rather than receiving invented attribution.
+Historical registration acceptance records are not fabricated; they require evidence of an actual customer acceptance.
 
 | Table / column | Purpose |
 | --- | --- |
@@ -144,13 +147,16 @@ data or statements.
 ## 9. Testing and what was not run
 
 New tests: `apps/api/test/customer-account.test.ts` (registration + evidence, duplicate and concurrent registration,
-cross-merchant identity and non-overwritten attribution, merchant-scoped metrics, no-enumeration login, OTP replay, CSRF,
-merchant key rejection, IDOR 404, sign-off refusal paths, immutability trigger, tamper detection, stale sign-off, hand-off
-replay, admin metrics). Existing tests that post consents or accept offers were updated for the two new required consents
-and the sign-off fields (`acceptWithSignoff` helper).
+cross-merchant identity and non-overwritten attribution, legacy-attribution migration backfill, merchant-scoped metrics,
+no-enumeration login, OTP replay, CSRF, merchant key rejection, IDOR 404, sign-off refusal paths, immutability trigger,
+tamper detection, stale sign-off, hand-off replay, admin metrics). The registration test uses a sandbox identity reserved
+for this suite so its original acquisition merchant is independent of test-file order. Existing tests that post consents
+or accept offers were updated for the two new required consents and the sign-off fields (`acceptWithSignoff` helper).
 
-**Not executed in the authoring environment**: it had no network, so dependencies could not be installed and nothing was
-compiled, migrated or run. The code and SQL were only syntax-checked. Run before merging:
+Local checks run for the attribution follow-up: workspace dependencies installed from the frozen lockfile, all package
+builds passed, and the API typecheck passed. The full API integration suite and a live migration run were not available
+locally because PostgreSQL client tooling and Redis are unavailable in this environment. CI must still confirm the
+PostgreSQL migration and integration suite before merge:
 
 ```bash
 pnpm install && pnpm --filter "./packages/*" build
@@ -159,7 +165,6 @@ pnpm --filter @araf/api test            # needs Postgres + Redis
 pnpm --filter @araf/customer-checkout build
 ```
 
-Expect to fix small type errors the first time (Prisma client types for the new models were hand-written against the schema).
 Not covered by automated tests yet: desktop/mobile UI (manual or Playwright), the bank-account-opening return path with the
 new identity (unchanged code path), the remaining scenarios in the spec's list that depend on provider simulators
 (poor/fair credit outcomes already exist in `scenarios.test.ts` and still run through the new provisioning).
