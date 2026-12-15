@@ -368,6 +368,7 @@ export class PartnersService implements OnModuleInit {
       if (u.protocol !== 'https:' && !this.config.WEBHOOK_ALLOW_PRIVATE_NETWORKS) fail('VALIDATION_FAILED', { fields: [{ path: 'return_url_origins', message: 'Return URLs must use HTTPS' }] });
     }
     const result = await this.prisma.$transaction(async (tx) => {
+      const superseded = await tx.partnerConfiguration.findMany({ where: { partnerId, status: 'PENDING_APPROVAL' }, select: { id: true } });
       await tx.partnerConfiguration.updateMany({ where: { partnerId, status: 'PENDING_APPROVAL' }, data: { status: 'SUPERSEDED' } });
       const last = await tx.partnerConfiguration.findFirst({ where: { partnerId }, orderBy: { version: 'desc' } });
       const cfg = await tx.partnerConfiguration.create({
@@ -393,8 +394,23 @@ export class PartnersService implements OnModuleInit {
       for (const origin of input.return_url_origins.map((o) => new URL(o).origin)) {
         await tx.partnerDomain.upsert({
           where: { partnerId_environment_kind_value: { partnerId, environment: this.config.PLATFORM_ENVIRONMENT, kind: 'RETURN_URL_ORIGIN', value: origin } },
-          create: { partnerId, environment: this.config.PLATFORM_ENVIRONMENT, kind: 'RETURN_URL_ORIGIN', value: origin, approved: false },
-          update: {},
+          create: { partnerId, configurationId: cfg.id, environment: this.config.PLATFORM_ENVIRONMENT, kind: 'RETURN_URL_ORIGIN', value: origin, approved: false },
+          update: { configurationId: cfg.id },
+        });
+      }
+      // Drop only unapproved origins belonging to configurations superseded by this proposal.
+      if (superseded.length) {
+        await tx.partnerDomain.deleteMany({
+          where: {
+            partnerId,
+            environment: this.config.PLATFORM_ENVIRONMENT,
+            kind: 'RETURN_URL_ORIGIN',
+            approved: false,
+            configurationId: { in: superseded.map((c) => c.id) },
+          },
+        });
+      }
+      await this.audit.record(actor, { action: 'partner.configuration_proposed'
         });
       }
       await this.audit.record(actor, { action: 'partner.configuration_proposed', resourceType: 'PARTNER_CONFIGURATION', resourceId: cfg.id, partnerId, after: input }, tx);
@@ -409,11 +425,16 @@ export class PartnersService implements OnModuleInit {
 
   private async activateConfig(tx: Tx, configId: string, partnerId: string, checker: Actor, direct = false) {
     const cfg = await tx.partnerConfiguration.findUniqueOrThrow({ where: { id: configId } });
+    if (cfg.partnerId !== partnerId || cfg.status !== 'PENDING_APPROVAL') throw new AppError('INVALID_STATE', undefined, 'This configuration is no longer awaiting approval.');
     // A Super Admin's own request is approved directly; anyone else's needs a different checker.
     if (cfg.makerId === checker.id && !direct) throw new AppError('MAKER_CHECKER_VIOLATION');
     await tx.partnerConfiguration.updateMany({ where: { partnerId, status: 'ACTIVE' }, data: { status: 'SUPERSEDED' } });
     await tx.partnerConfiguration.update({ where: { id: configId }, data: { status: 'ACTIVE', checkerId: checker.id, approvedAt: new Date() } });
-    await tx.partnerDomain.updateMany({ where: { partnerId }, data: { approved: true } });
+    // Approve only the return origins submitted with this exact configuration in this environment.
+    await tx.partnerDomain.updateMany({
+      where: { partnerId, configurationId: configId, environment: this.config.PLATFORM_ENVIRONMENT, kind: 'RETURN_URL_ORIGIN', approved: false },
+      data: { approved: true },
+    });
   }
 
   async submit(id: string, comment: string | undefined, actor: Actor) {
