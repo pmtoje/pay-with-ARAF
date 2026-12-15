@@ -35,6 +35,28 @@ describe('Pay with ARAF — end-to-end sandbox lifecycle', () => {
 
   afterAll(async () => h?.close());
 
+  it('partner integration shows only this environment and separates pending return origins', async () => {
+    const suffix = Date.now();
+    const productionOrigin = `https://production-${suffix}.example`;
+    const pendingOrigin = `https://pending-${suffix}.example`;
+    const websiteOrigin = `https://website-${suffix}.example`;
+    await h.prisma.partnerDomain.createMany({
+      data: [
+        { partnerId: mall.id, environment: 'PRODUCTION', kind: 'RETURN_URL_ORIGIN', value: productionOrigin, approved: true },
+        { partnerId: mall.id, environment: 'SANDBOX', kind: 'RETURN_URL_ORIGIN', value: pendingOrigin, approved: false },
+        { partnerId: mall.id, environment: 'SANDBOX', kind: 'WEBSITE', value: websiteOrigin, approved: true },
+      ],
+    });
+
+    const integration = await mall.portal.get('/api/partner-portal/integration');
+    expect(integration.status, JSON.stringify(integration.body)).toBe(200);
+    expect(integration.body.environment).toBe('SANDBOX');
+    expect(integration.body.approved_return_origins).not.toContain(productionOrigin);
+    expect(integration.body.approved_return_origins).not.toContain(websiteOrigin);
+    expect(integration.body.pending_return_origins).toContain(pendingOrigin);
+    expect(integration.body.checkout.embed_origins).not.toContain(pendingOrigin);
+  });
+
   it('1–8. partner creates an idempotent, validated checkout session', async () => {
     const body = cart(ORDER);
     const key = `idem-${Date.now()}`;
