@@ -159,9 +159,23 @@ function OverviewTab({ data, sandbox }: { data: Integration; sandbox: boolean })
                   ))}
                 </ul>
               ) : (
-                <p className="mt-1 text-sm text-muted">None approved. Checkout sessions will be rejected with RETURN_URL_NOT_APPROVED.</p>
+                <p className="mt-1 text-sm text-muted">No return / cancel origin is approved for this environment yet. Checkout sessions will be rejected with RETURN_URL_NOT_APPROVED.</p>
               )}
-              <p className="mt-1.5 text-xs text-muted">Changes to origins are made by the Bank’s onboarding team.</p>
+              {data.pending_return_origins.length > 0 && (
+                <div className="mt-3">
+                  <p className="text-xs font-medium text-warning">Awaiting Bank approval</p>
+                  <ul className="mt-1.5 flex flex-wrap gap-2">
+                    {data.pending_return_origins.map((o) => (
+                      <li key={o}>
+                        <Badge tone="warning">
+                          <span className="font-mono">{o}</span>
+                        </Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <p className="mt-1.5 text-xs text-muted">These origins are scoped to the {data.environment} environment. The Bank’s onboarding team must approve new origins before checkout can use them.</p>
             </div>
           </div>
         </Card>
