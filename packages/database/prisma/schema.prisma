@@ -355,15 +355,18 @@ model PartnerConfiguration {
 }
 
 model PartnerDomain {
-  id          String   @id @default(uuid())
-  partnerId   String
-  partner     Partner  @relation(fields: [partnerId], references: [id])
-  environment Environment
-  kind        String // WEBSITE | RETURN_URL_ORIGIN
-  value       String // origin, e.g. https://shop.example
-  approved    Boolean  @default(false)
-  createdAt   DateTime @default(now())
+  id              String   @id @default(uuid())
+  partnerId       String
+  partner         Partner  @relation(fields: [partnerId], references: [id])
+  configurationId String?
+  environment     Environment
+  kind            String // WEBSITE | RETURN_URL_ORIGIN
+  value           String // origin, e.g. https://shop.example
+  approved        Boolean  @default(false)
+  createdAt       DateTime @default(now())
 
+  @@index([partnerId, environment, kind, approved])
+  @@index([configurationId])
   @@unique([partnerId, environment, kind, value])
   @@map("partner_domains")
 }
