@@ -410,9 +410,6 @@ export class PartnersService implements OnModuleInit {
           },
         });
       }
-      await this.audit.record(actor, { action: 'partner.configuration_proposed'
-        });
-      }
       await this.audit.record(actor, { action: 'partner.configuration_proposed', resourceType: 'PARTNER_CONFIGURATION', resourceId: cfg.id, partnerId, after: input }, tx);
       // Once a partner is live, every configuration change goes through its own maker-checker request.
       if (!['DRAFT', 'ADDITIONAL_INFORMATION_REQUIRED', 'SUBMITTED', 'UNDER_REVIEW'].includes(partner.status)) {
