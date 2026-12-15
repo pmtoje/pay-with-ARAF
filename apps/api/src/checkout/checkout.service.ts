@@ -41,12 +41,31 @@ export class CheckoutService {
     const partner = await this.prisma.partner.findUniqueOrThrow({ where: { id: api.partnerId } });
     const config = await this.ctx.partnerConfig(api.partnerId);
 
-    // Return / cancel URLs must be on the partner's approved origins (prevents open redirects).
-    const origins = await this.prisma.partnerDomain.findMany({ where: { partnerId: api.partnerId, environment: env, kind: 'RETURN_URL_ORIGIN', approved: true } });
-    for (const u of [input.return_url, input.cancel_url]) {
-      const url = new URL(u);
-      if (!origins.some((o) => o.value === url.origin)) throw new AppError('RETURN_URL_NOT_APPROVED', { url: url.origin });
-      if (url.protocol !== 'https:' && !this.config.WEBHOOK_ALLOW_PRIVATE_NETWORKS) throw new AppError('RETURN_URL_NOT_APPROVED');
+    // Return / cancel URLs must be explicitly approved for this credential's partner and environment.
+    // Resolve each URL independently so diagnostics can distinguish pending, missing, and wrong-tenant
+    // registrations without exposing partner identifiers or credential material.
+    for (const [field, value] of [['return_url', input.return_url], ['cancel_url', input.cancel_url]] as const) {
+      const url = new URL(value);
+      if (url.protocol !== 'https:' && !this.config.WEBHOOK_ALLOW_PRIVATE_NETWORKS) {
+        throw new AppError('RETURN_URL_NOT_APPROVED', { field, origin: url.origin, environment: env, reason: 'HTTPS_REQUIRED' });
+      }
+      const domain = await this.prisma.partnerDomain.findFirst({
+        where: { partnerId: api.partnerId, environment: env, kind: 'RETURN_URL_ORIGIN', value: url.origin },
+        select: { id: true, approved: true },
+      });
+      if (!domain?.approved) {
+        const approvedForAnotherPartner = await this.prisma.partnerDomain.findFirst({
+          where: { partnerId: { not: api.partnerId }, environment: env, kind: 'RETURN_URL_ORIGIN', value: url.origin, approved: true },
+          select: { id: true },
+        });
+        throw new AppError('RETURN_URL_NOT_APPROVED', {
+          field,
+          origin: url.origin,
+          environment: env,
+          registration_status: domain ? 'PENDING_APPROVAL' : 'NOT_REGISTERED_FOR_PARTNER',
+          approved_for_another_partner: !!approvedForAnotherPartner,
+        });
+      }
     }
 
     // Vendors must belong to this partner, be approved, and have an active verified settlement account.

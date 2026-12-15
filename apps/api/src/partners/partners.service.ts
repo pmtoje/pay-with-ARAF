@@ -116,7 +116,7 @@ export class PartnersService implements OnModuleInit {
       },
     });
     this.approvals.register('PARTNER_CONFIG', {
-      onApprove: async (tx, req, checker) => this.activateConfig(tx, req.resourceId, req.partnerId!, checker, approvedDirectly(req)),
+      onApprove: async (tx, req, checker) => this.activateConfig(tx, req.resourceId, req.partnerId!, checker, approvedDirectly(req), (req.payload as { domainIds?: string[] }).domainIds ?? []),
       onReject: async (tx, req) => {
         await tx.partnerConfiguration.update({ where: { id: req.resourceId }, data: { status: 'REJECTED' } });
       },
@@ -390,30 +390,49 @@ export class PartnersService implements OnModuleInit {
           makerId: actor.id,
         },
       });
-      for (const origin of input.return_url_origins.map((o) => new URL(o).origin)) {
+      const origins = [...new Set(input.return_url_origins.map((o) => new URL(o).origin))];
+      for (const origin of origins) {
         await tx.partnerDomain.upsert({
           where: { partnerId_environment_kind_value: { partnerId, environment: this.config.PLATFORM_ENVIRONMENT, kind: 'RETURN_URL_ORIGIN', value: origin } },
           create: { partnerId, environment: this.config.PLATFORM_ENVIRONMENT, kind: 'RETURN_URL_ORIGIN', value: origin, approved: false },
           update: {},
         });
       }
-      await this.audit.record(actor, { action: 'partner.configuration_proposed', resourceType: 'PARTNER_CONFIGURATION', resourceId: cfg.id, partnerId, after: input }, tx);
+      const domainRows = await tx.partnerDomain.findMany({
+        where: { partnerId, environment: this.config.PLATFORM_ENVIRONMENT, kind: 'RETURN_URL_ORIGIN', value: { in: origins } },
+        select: { id: true },
+      });
+      const domainIds = domainRows.map((domain) => domain.id);
+      await this.audit.record(actor, { action: 'partner.configuration_proposed', resourceType: 'PARTNER_CONFIGURATION', resourceId: cfg.id, partnerId, after: { ...input, return_url_origins: origins } }, tx);
       // Once a partner is live, every configuration change goes through its own maker-checker request.
       if (!['DRAFT', 'ADDITIONAL_INFORMATION_REQUIRED', 'SUBMITTED', 'UNDER_REVIEW'].includes(partner.status)) {
-        await this.approvals.create(tx, { type: 'PARTNER_CONFIG', resourceType: 'PARTNER_CONFIGURATION', resourceId: cfg.id, partnerId, payload: { version: cfg.version, annual_profit_rate_percent: input.annual_profit_rate_percent, customer_equity_enabled: input.partial_financing_enabled, permitted_tenors: cfg.permittedTenors }, summary: `Configuration v${cfg.version} for ${partner.tradingName} — ${input.annual_profit_rate_percent}% p.a., tenors up to ${Math.max(...cfg.permittedTenors)} months, ARAF fee ${input.merchant_fee_percent}%` }, actor);
+        await this.approvals.create(tx, { type: 'PARTNER_CONFIG', resourceType: 'PARTNER_CONFIGURATION', resourceId: cfg.id, partnerId, payload: { version: cfg.version, annual_profit_rate_percent: input.annual_profit_rate_percent, customer_equity_enabled: input.partial_financing_enabled, permitted_tenors: cfg.permittedTenors, domainIds }, summary: `Configuration v${cfg.version} for ${partner.tradingName} — ${input.annual_profit_rate_percent}% p.a., tenors up to ${Math.max(...cfg.permittedTenors)} months, ARAF fee ${input.merchant_fee_percent}%` }, actor);
       }
       return tx.partnerConfiguration.findUniqueOrThrow({ where: { id: cfg.id } });
     });
     return this.presentConfig(result);
   }
 
-  private async activateConfig(tx: Tx, configId: string, partnerId: string, checker: Actor, direct = false) {
+  private async activateConfig(tx: Tx, configId: string, partnerId: string, checker: Actor, direct = false, domainIds: string[] = []) {
     const cfg = await tx.partnerConfiguration.findUniqueOrThrow({ where: { id: configId } });
     // A Super Admin's own request is approved directly; anyone else's needs a different checker.
     if (cfg.makerId === checker.id && !direct) throw new AppError('MAKER_CHECKER_VIOLATION');
     await tx.partnerConfiguration.updateMany({ where: { partnerId, status: 'ACTIVE' }, data: { status: 'SUPERSEDED' } });
     await tx.partnerConfiguration.update({ where: { id: configId }, data: { status: 'ACTIVE', checkerId: checker.id, approvedAt: new Date() } });
-    await tx.partnerDomain.updateMany({ where: { partnerId }, data: { approved: true } });
+    // Approve only origins explicitly included in this configuration request, for this partner
+    // and this deployment environment. Never bulk-approve every domain belonging to the partner.
+    if (domainIds.length) {
+      await tx.partnerDomain.updateMany({
+        where: {
+          id: { in: [...new Set(domainIds)] },
+          partnerId,
+          environment: this.config.PLATFORM_ENVIRONMENT,
+          kind: 'RETURN_URL_ORIGIN',
+          approved: false,
+        },
+        data: { approved: true },
+      });
+    }
   }
 
   async submit(id: string, comment: string | undefined, actor: Actor) {
@@ -424,7 +443,11 @@ export class PartnersService implements OnModuleInit {
     await this.prisma.$transaction(async (tx) => {
       await this.setStatus(tx, id, 'SUBMITTED', actor, comment);
       await this.setStatus(tx, id, 'UNDER_REVIEW', actor, 'Queued for approval');
-      await this.approvals.create(tx, { type: 'PARTNER_APPROVAL', resourceType: 'PARTNER', resourceId: id, partnerId: id, payload: { configurationId: p.configurations[0].id }, summary: `Onboard ${p.tradingName} (${p.partnerCode})`, comment }, actor);
+      const pendingDomains = await tx.partnerDomain.findMany({
+        where: { partnerId: id, environment: this.config.PLATFORM_ENVIRONMENT, kind: 'RETURN_URL_ORIGIN', approved: false },
+        select: { id: true },
+      });
+      await this.approvals.create(tx, { type: 'PARTNER_APPROVAL', resourceType: 'PARTNER', resourceId: id, partnerId: id, payload: { configurationId: p.configurations[0].id, domainIds: pendingDomains.map((domain) => domain.id) }, summary: `Onboard ${p.tradingName} (${p.partnerCode})`, comment }, actor);
     });
     // A Super Admin's submission is approved at once and the partner is provisioned in sandbox.
     const now = await this.prisma.partner.findUniqueOrThrow({ where: { id }, select: { status: true } });
@@ -451,9 +474,10 @@ export class PartnersService implements OnModuleInit {
   /** Automatic provisioning on approval (spec §10.4). */
   private async provision(tx: Tx, req: ApprovalRequest, checker: Actor) {
     const partnerId = req.resourceId;
-    const configId = (req.payload as { configurationId: string }).configurationId;
+    const payload = req.payload as { configurationId: string; domainIds?: string[] };
+    const configId = payload.configurationId;
     const partner = await tx.partner.findUniqueOrThrow({ where: { id: partnerId } });
-    await this.activateConfig(tx, configId, partnerId, checker, approvedDirectly(req));
+    await this.activateConfig(tx, configId, partnerId, checker, approvedDirectly(req), payload.domainIds ?? []);
     await this.setStatus(tx, partnerId, 'APPROVED', checker, req.checkerComment ?? undefined, req.id);
     // Webhook configuration profile: an inactive signing profile is created; the partner (or an
     // approved administrator) supplies the receiving URL. Signing secrets are generated by ARAF.

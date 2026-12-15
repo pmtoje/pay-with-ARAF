@@ -208,7 +208,7 @@ export class PartnerPortalController {
   async integration(@Ctx() req: AuthedRequest) {
     const partner = await this.prisma.partner.findUniqueOrThrow({ where: { id: this.pid(req) } });
     const config = await this.prisma.partnerConfiguration.findFirst({ where: { partnerId: partner.id, status: 'ACTIVE' } });
-    const domains = await this.prisma.partnerDomain.findMany({ where: { partnerId: partner.id, approved: true } });
+    const domains = await this.prisma.partnerDomain.findMany({ where: { partnerId: partner.id, environment: this.config.PLATFORM_ENVIRONMENT, approved: true } });
     return {
       partner: { id: partner.id, code: partner.partnerCode, name: partner.tradingName, status: partner.status },
       environment: this.config.PLATFORM_ENVIRONMENT,

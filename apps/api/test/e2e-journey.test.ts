@@ -60,6 +60,12 @@ describe('Pay with ARAF — end-to-end sandbox lifecycle', () => {
     // Unapproved return URL → rejected (open-redirect protection).
     const evil = await createCheckout(h, mall, { ...cart(`${ORDER}-E`), return_url: 'https://evil.example/steal' });
     expect(evil.body.error.code).toBe('RETURN_URL_NOT_APPROVED');
+    expect(evil.body.error.details).toMatchObject({
+      field: 'return_url',
+      origin: 'https://evil.example',
+      registration_status: 'NOT_REGISTERED_FOR_PARTNER',
+      approved_for_another_partner: false,
+    });
   });
 
   it('9–17. customer verifies identity, passes credit, connects AltBank statement and accepts an offer', async () => {
