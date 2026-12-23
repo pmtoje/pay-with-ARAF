@@ -3,7 +3,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { AppError } from '../common/errors';
-import { Ctx, Customer, Public, type AuthedRequest } from '../auth/auth.guard';
+import { Ctx, Customer, CustomerPortal, Public, type AuthedRequest } from '../auth/auth.guard';
 import { JourneyService } from './journey.service';
 import { StatementsService } from './statements.service';
 import { EligibilityService } from '../credit/eligibility.service';
@@ -33,14 +33,35 @@ export class CustomerController {
 
   @Get()
   @Public()
-  summary(@Param('sessionId') sessionId: string) {
-    return this.journey.summary(sessionId);
+  summary(@Param('sessionId') sessionId: string, @Ctx() req: AuthedRequest) {
+    return this.journey.summary(sessionId, req);
+  }
+
+  /**
+   * Link the authenticated customer account to a linked checkout with its single-use token. Customer account
+   * sign-in is not available in this branch, so the call is refused with SIGN_IN_REQUIRED.
+   */
+  @Post('link')
+  @HttpCode(200)
+  @Public()
+  link(@Param('sessionId') sessionId: string, @Body() body: unknown) {
+    const { token } = z.object({ token: z.string().min(32).max(128) }).strict().parse(body);
+    return this.journey.link(sessionId, token, false);
+  }
+
+  /** Dear & Daily demo: the signed-in customer's checkout is recorded as submitted and Dear & Daily is told, once. */
+  @Post('submit')
+  @HttpCode(200)
+  @CustomerPortal()
+  submit(@Param('sessionId') sessionId: string, @Ctx() req: AuthedRequest) {
+    return this.journey.submitForReview(sessionId, req);
   }
 
   @Post('open')
   @HttpCode(200)
   @Public()
   open(@Param('sessionId') sessionId: string, @Ctx() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
+    if (!this.journey.financingEnabled()) throw new AppError('ARAF_UNAVAILABLE');
     return this.journey.open(sessionId, req, res);
   }
 
@@ -195,16 +216,6 @@ export class CustomerController {
   async signoff(@Query('offer_id') offerId: string | undefined, @Ctx() req: AuthedRequest) {
     const { summary, summaryHash } = await this.accountService.signoffSummary(this.accountService.db(), this.appId(req), offerId);
     return { summary, summary_hash: summaryHash };
-  }
-
-  /** Hand an OTP-verified checkout over to the customer's dashboard (single-use token redeemed by the dashboard page). */
-  @Post('dashboard-session')
-  @HttpCode(200)
-  @Customer()
-  async dashboardSession(@Ctx() req: AuthedRequest) {
-    const customerId = await this.accountService.customerIdOfApplication(this.appId(req));
-    if (!customerId) throw new AppError('INVALID_STATE');
-    return this.accountService.issueHandoff(customerId);
   }
 
   @Post('offers/accept')

@@ -49,6 +49,14 @@ describe('SeedFi Seed Score (live adapter, API v2.0)', () => {
     await expect(seedfi(auth.impl).assess(person, ctx)).rejects.toMatchObject({ code: 'AUTHENTICATION_FAILED' });
   });
 
+  it('in the sandbox demo, accepts only SeedFi staging (dummy) answers, never live credit data', async () => {
+    const demo = (impl: typeof fetch) => new SeedfiHttpProvider({ baseUrl: 'https://stg-loan-engine.theseedfi.com', apiKey: 'k'.repeat(20), rejectDummyData: false, requireDummyData: true, fetchImpl: impl });
+    const dummy = fakeFetch(() => ({ status: 200, body: { credit_score: { overall_seedfi_score: 640, reviewed_seedfi_score: 631.6, user_has_credit_history: true, is_dummy_data: true } } }));
+    expect((await demo(dummy.impl).assess(person, ctx)).score).toBe(631);
+    const live = fakeFetch(() => ({ status: 200, body: { credit_score: { overall_seedfi_score: 700, reviewed_seedfi_score: 700, user_has_credit_history: true } } }));
+    await expect(demo(live.impl).assess(person, ctx)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  });
+
   it('requires the BVN-linked phone and gender, and formats Nigerian numbers', async () => {
     const f = fakeFetch(() => ({ status: 200, body: {} }));
     await expect(seedfi(f.impl).assess({ ...person, gender: undefined }, ctx)).rejects.toBeInstanceOf(ProviderError);

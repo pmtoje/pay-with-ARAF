@@ -107,74 +107,9 @@ describe('ARAF customer accounts', () => {
     expect(JSON.stringify(viaPortal.body)).not.toMatch(/bvn|customerId|firstName/i);
   });
 
-  describe('dashboard login (passwordless) and isolation', () => {
-    const agent = () => request.agent(h.http);
-    async function loginCode(): Promise<string> {
-      const cust = await h.prisma.customer.findUniqueOrThrow({ where: { id: customerId } });
-      const phone = h.app.get(CryptoService).decrypt(cust.phoneEncrypted!, `customer-phone:${customerId}`);
-      const msg = await h.prisma.sandboxMessage.findFirstOrThrow({ where: { destination: phone, body: { contains: 'sign-in code' } }, orderBy: { createdAt: 'desc' } });
-      return /code is (\d{6})/.exec(msg.body)![1];
-    }
-
-    it('5 · the OTP request answers identically for a registered and an unknown BVN (no enumeration)', async () => {
-      const known = await request(h.http).post('/api/customer/auth/otp/request').send({ bvn: BVN });
-      const unknown = await request(h.http).post('/api/customer/auth/otp/request').send({ bvn: '99999999999' });
-      expect(known.status).toBe(200);
-      expect(unknown.status).toBe(200);
-      expect(known.body).toEqual(unknown.body);
-    });
-
-    it('6 · wrong code, then correct code signs in once; the code cannot be replayed; the dashboard needs the cookie', async () => {
-      expect((await request(h.http).get('/api/customer/profile')).status).toBe(401);
-      await request(h.http).post('/api/customer/auth/otp/request').send({ bvn: BVN });
-      const code = await loginCode();
-      const wrong = await request(h.http).post('/api/customer/auth/otp/verify').send({ bvn: BVN, code: code === '000000' ? '111111' : '000000' });
-      expect(wrong.status).toBe(401);
-      expect(wrong.body.error.code).toBe('CUSTOMER_AUTH_FAILED');
-      const a = agent();
-      const ok = await a.post('/api/customer/auth/otp/verify').send({ bvn: BVN, code });
-      expect(ok.status, JSON.stringify(ok.body)).toBe(200);
-      const profile = await a.get('/api/customer/profile');
-      expect(profile.status).toBe(200);
-      expect(profile.body.customer_id).toMatch(/^ARAF-C-/);
-      expect(JSON.stringify(profile.body)).not.toContain(BVN); // BVN is masked
-      const replay = await agent().post('/api/customer/auth/otp/verify').send({ bvn: BVN, code });
-      expect(replay.status).toBe(401);
-      // Mutating calls need the CSRF token as well as the cookie.
-      expect((await a.post('/api/customer/auth/logout').send({})).status).toBe(403);
-      expect((await a.post('/api/customer/auth/logout').set('x-csrf-token', ok.body.csrf_token).send({})).status).toBe(200);
-      expect((await a.get('/api/customer/profile')).status).toBe(401);
-    });
-
-    it('7 · a customer sees all their own applications across merchants, and a merchant API key cannot reach the dashboard', async () => {
-      await request(h.http).post('/api/customer/auth/otp/request').send({ bvn: BVN });
-      const a = agent();
-      const ok = await a.post('/api/customer/auth/otp/verify').send({ bvn: BVN, code: await loginCode() });
-      expect(ok.status).toBe(200);
-      const apps = await a.get('/api/customer/applications');
-      expect(apps.status).toBe(200);
-      const merchants = new Set(apps.body.applications.map((x: { merchant: string }) => x.merchant));
-      expect(merchants.size).toBeGreaterThanOrEqual(2);
-      const viaKey = await request(h.http).get('/api/customer/applications').set('Authorization', `Bearer ${mallA.apiKey}`);
-      expect(viaKey.status).toBe(401);
-    });
-
-    it('8 · another customer cannot read this customer’s acceptance record by guessing the reference (404, not 403)', async () => {
-      const mine = await h.prisma.financingApplication.findFirstOrThrow({ where: { customerId } });
-      const { c } = await checkout(mallA, `ACC-${Date.now()}-OTHER`);
-      expect((await verifyIdentity(h, c, '22200000002', '1993-09-03')).status).toBeLessThan(500);
-      const other = await h.prisma.financingApplication.findFirstOrThrow({ where: { checkoutSessionId: c.sessionId } });
-      expect(other.customerId).not.toBe(customerId);
-      const otherCustomer = await h.prisma.customer.findUniqueOrThrow({ where: { id: other.customerId! } });
-      const phone = h.app.get(CryptoService).decrypt(otherCustomer.phoneEncrypted!, `customer-phone:${otherCustomer.id}`);
-      await request(h.http).post('/api/customer/auth/otp/request').send({ bvn: '22200000002' });
-      const msg = await h.prisma.sandboxMessage.findFirstOrThrow({ where: { destination: phone, body: { contains: 'sign-in code' } }, orderBy: { createdAt: 'desc' } });
-      const a = agent();
-      expect((await a.post('/api/customer/auth/otp/verify').send({ bvn: '22200000002', code: /code is (\d{6})/.exec(msg.body)![1] })).status).toBe(200);
-      const res = await a.get(`/api/customer/applications/${mine.reference}/acceptance-record`);
-      expect(res.status).toBe(404);
-    });
-  });
+  // Tests 5-8 and 12 covered the 14 Dec design's dashboard sign-in by BVN-phone code and its checkout-to-dashboard
+  // one-off link. The customer portal now signs in through Dear & Daily / email (see dear-daily-handoff.test.ts for
+  // the account isolation checks), so those routes no longer exist and the tests were retired in the merge.
 
   describe('Stage D sign-off', () => {
     it('9 · confirming without the declaration or with a stale/forged hash is refused; the right hash records immutable evidence', async () => {
@@ -231,22 +166,9 @@ describe('ARAF customer accounts', () => {
     expect(missing.body.error.code).toBe('CONSENT_REQUIRED');
   });
 
-  it('12 · the checkout hands over to the dashboard with a single-use token', async () => {
-    const { c } = await checkout(mallA, `ACC-${Date.now()}-HAND`);
-    expect((await verifyIdentity(h, c, BVN, DOB)).status).toBe(200);
-    const issued = await c.post('/dashboard-session');
-    expect(issued.status, JSON.stringify(issued.body)).toBe(200);
-    const token = issued.body.handoff_token as string;
-    const a = request.agent(h.http);
-    const first = await a.post('/api/customer/auth/handoff').send({ token });
-    expect(first.status).toBe(200);
-    expect((await a.get('/api/customer/profile')).status).toBe(200);
-    expect((await request(h.http).post('/api/customer/auth/handoff').send({ token })).status).toBe(401); // replay
-  });
-
   it('13 · admin acquisition metrics are aggregate-only and every metric is defined', async () => {
     const m = await accounts.adminMetrics({});
-    expect(m.total_registered_customers).toBeGreaterThanOrEqual(2);
+    expect(m.total_registered_customers).toBeGreaterThanOrEqual(1);
     expect(Object.keys(m.definitions).length).toBeGreaterThan(5);
     // The figures must carry no customer data. `definitions` is fixed explanatory text (it may say
     // "BVN" when describing how accounts are verified), so it is checked separately.

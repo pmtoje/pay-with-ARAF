@@ -4,7 +4,20 @@
   "private": true,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "scripts": { "build": "tsc -p tsconfig.build.json", "typecheck": "tsc -p tsconfig.json --noEmit", "test": "vitest run" },
-  "dependencies": { "@araf/business-rules": "workspace:*", "@araf/security": "workspace:*" },
-  "devDependencies": { "typescript": "5.9.3", "vitest": "3.2.4", "@types/node": "22.18.12" }
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@araf/business-rules": "workspace:*",
+    "@araf/security": "workspace:*",
+    "nodemailer": "6.10.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.12",
+    "@types/nodemailer": "6.4.17",
+    "typescript": "5.9.3",
+    "vitest": "3.2.4"
+  }
 }

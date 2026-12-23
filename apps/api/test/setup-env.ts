@@ -11,6 +11,7 @@ process.env.APP_ENV = 'test';
 process.env.DATABASE_URL = process.env.TEST_DATABASE_URL ?? 'postgresql://araf:araf_local_dev@localhost:5432/araf_test';
 process.env.SANDBOX_ASYNC_DELAY_MS = '0';
 process.env.RATE_LIMIT_MULTIPLIER = '50'; // many journeys from one test IP
+process.env.CUSTOMER_FINANCING_ENABLED = 'true'; // enables the isolated simulator journeys in tests only
 process.env.STORAGE_DIR = resolve(__dirname, '../../../storage-test');
 // Never call real email providers from the test suite; notifications stay on the sandbox inbox.
 delete process.env.RESEND_API_KEY;

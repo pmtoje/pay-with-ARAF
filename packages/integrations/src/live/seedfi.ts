@@ -31,6 +31,11 @@ export interface SeedfiOptions {
   timeoutMs?: number;
   /** Production: refuse SeedFi staging responses marked is_dummy_data. */
   rejectDummyData: boolean;
+  /**
+   * Sandbox demo: accept ONLY SeedFi staging responses marked is_dummy_data, so a live key can never bring a
+   * real person's credit data into demo records.
+   */
+  requireDummyData?: boolean;
   fetchImpl?: typeof fetch;
 }
 
@@ -126,6 +131,7 @@ export class SeedfiHttpProvider implements CreditAssessmentProvider {
     if (!res.ok) throw new ProviderError('SeedFi', 'REJECTED', `HTTP ${res.status}`);
     const s = parseSeedScore(json);
     if (s.isDummyData && this.opts.rejectDummyData) throw new ProviderError('SeedFi', 'INVALID_RESPONSE', 'SeedFi returned test (dummy) data for a production record.');
+    if (!s.isDummyData && this.opts.requireDummyData) throw new ProviderError('SeedFi', 'INVALID_RESPONSE', 'SeedFi returned live data in the sandbox demo; only staging (dummy) data is accepted.');
     return {
       // SeedFi returns no separate reference; the request's customer id identifies the score.
       providerReference: customerId,

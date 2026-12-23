@@ -11,6 +11,7 @@ import { StatementsService } from '../customer/statements.service';
 import { OperationsService } from '../operations/operations.service';
 import { CheckoutService } from '../checkout/checkout.service';
 import { ArafReportingService } from '../araf/araf-reporting.service';
+import { DemoOfficerService } from '../sandbox/demo-officer.service';
 
 /**
  * Durable background processing. The transactional outbox is the source of truth; handlers
@@ -33,6 +34,7 @@ export class WorkerService {
     private readonly checkout: CheckoutService,
     private readonly arafReports: ArafReportingService,
     private readonly cards: BackupCardService,
+    private readonly demoOfficer: DemoOfficerService,
   ) {}
 
   async processOutbox(batch = 50): Promise<number> {
@@ -92,6 +94,7 @@ export class WorkerService {
     r.refunds = await this.ops.pollRefunds();
     r.araf = await this.araf.retryDueSubmissions();
     r.arafReports = await this.arafReports.deliverDue();
+    if (this.demoOfficer.enabled) r.demoOfficer = await this.demoOfficer.tick();
     if (this.ticks % 30 === 0) r.expired = await this.checkout.expireStaleSessions();
     if (this.ticks % 900 === 0) await this.ops.runReconciliation({ ...SYSTEM_ACTOR, label: 'Scheduled reconciliation' });
     return r;

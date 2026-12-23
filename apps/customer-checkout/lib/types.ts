@@ -9,9 +9,20 @@ export interface CustomerStatus {
   tone: 'neutral' | 'progress' | 'action' | 'success' | 'negative';
 }
 
+/** Stages the API reports. Customers see three: Submitted (incl. yet to be approved), Approved, Failed (incl. rejected). */
+export type TrackerStage = 'SUBMITTED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'FAILED';
+
+/** Pay with ARAF Terms and Privacy Notice in force, and whether the signed-in customer still has to accept them. */
+export interface PortalTerms {
+  required: boolean;
+  terms: { version: string; text: string };
+  privacy: { version: string; text: string };
+}
+
 export interface Summary {
   session_id: string;
   application_reference: string;
+  merchant_order_reference: string;
   partner: { name: string; website: string | null };
   currency: 'NGN';
   amount: number;
@@ -27,6 +38,13 @@ export interface Summary {
   superseded_by: string | null;
   sandbox: boolean;
   identity_verified: boolean;
+  financing_enabled: boolean;
+  /** Five-stage approval tracker; null while there is nothing to track yet. */
+  tracker_stage: TrackerStage | null;
+  /** Dear & Daily checkouts: the terms the customer must accept on the first visit (null otherwise). */
+  portal_terms?: PortalTerms | null;
+  /** Dear & Daily demo: when this checkout was recorded as submitted (null until then). */
+  submitted_at?: string | null;
 }
 
 export interface Offer {

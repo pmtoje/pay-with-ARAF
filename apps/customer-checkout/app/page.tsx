@@ -26,7 +26,8 @@ export default function Home() {
           <nav aria-label="Main" className="ml-auto flex items-center gap-1 text-sm">
             <a href="#how" className="hidden rounded-md px-3 py-2 text-muted hover:text-fg sm:inline-block">How it works</a>
             <a href="#merchants" className="hidden rounded-md px-3 py-2 text-muted hover:text-fg sm:inline-block">For merchants</a>
-            <a href={PARTNERS} className="rounded-md border border-border-strong px-3 py-2 font-medium text-fg hover:bg-surface-2">Merchant sign in</a>
+            <a href="/account" className="rounded-md border border-border-strong px-3 py-2 font-medium text-fg hover:bg-surface-2">Sign in</a>
+            {PARTNERS ? <a href={PARTNERS} className="hidden rounded-md px-3 py-2 text-muted hover:text-fg sm:inline-block">Merchant sign in</a> : null}
           </nav>
         </div>
       </header>

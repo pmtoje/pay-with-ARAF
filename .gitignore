@@ -18,3 +18,5 @@ dump.rdb
 SANDBOX_CREDENTIALS.local.md
 .opencode
 npm-cache/
+.vercel
+.env*

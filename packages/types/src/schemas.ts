@@ -58,6 +58,16 @@ export const createCheckoutSessionSchema = z
     cancel_url: z.string().url().max(2048),
     revises_session_id: z.string().max(80).optional(),
     metadata: z.record(z.string().max(64), z.string().max(256)).optional(),
+    /**
+     * CONTRACT CHANGE, not yet confirmed by ARAF in writing. An opaque, keyed reference to the merchant's
+     * customer account (64 lowercase hex). It must never be an email address, phone number or account number.
+     */
+    customer_reference: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    /**
+     * CONTRACT CHANGE, not yet confirmed. SHA-256 (hex) of the single-use link token the merchant issued to the
+     * authenticated customer. Only the hash is sent; the raw token is handed to the customer's browser.
+     */
+    customer_link_token_hash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   })
   .strict();
 

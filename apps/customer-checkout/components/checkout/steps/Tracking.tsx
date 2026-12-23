@@ -512,24 +512,10 @@ export function EndedStep() {
   );
 }
 
-/** Opens the customer's ARAF dashboard in its own tab from this OTP-verified checkout (single-use hand-off, no second login). */
+/** Opens the customer's Pay with ARAF dashboard in its own tab (it uses the customer's own account sign-in). */
 function DashboardButton() {
-  const { api, base } = useCheckout();
-  const { busy, run } = useAction();
   return (
-    <Button
-      size="sm"
-      variant="secondary"
-      loading={busy === 'dashboard'}
-      onClick={() =>
-        void run('dashboard', async () => {
-          const r = await api.post<{ handoff_token: string }>(`${base}/dashboard-session`, {});
-          const url = `/account?h=${encodeURIComponent(r.handoff_token)}`;
-          if (!window.open(url, '_blank', 'noopener')) window.location.assign(url);
-          return r;
-        })
-      }
-    >
+    <Button size="sm" variant="secondary" onClick={() => { if (!window.open('/account', '_blank', 'noopener')) window.location.assign('/account'); }}>
       Open my ARAF dashboard
     </Button>
   );

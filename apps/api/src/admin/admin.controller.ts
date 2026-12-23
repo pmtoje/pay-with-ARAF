@@ -408,6 +408,7 @@ export class AdminController {
   @Get('araf-simulator/cases')
   @Staff('application.read')
   simCases(@Query() q: Record<string, string>) {
+    if (!this.config.CUSTOMER_FINANCING_ENABLED) throw new AppError('ARAF_UNAVAILABLE');
     return this.araf.simCases(q.stage);
   }
 
@@ -415,6 +416,7 @@ export class AdminController {
   @HttpCode(200)
   @Staff()
   simAct(@Param('id') id: string, @Body() body: unknown, @Ctx() req: AuthedRequest) {
+    if (!this.config.CUSTOMER_FINANCING_ENABLED) throw new AppError('ARAF_UNAVAILABLE');
     return this.araf.simAct(id, body, req.actor);
   }
 

@@ -523,17 +523,67 @@ model Customer {
   accountStatus     String    @default("ACTIVE") // ACTIVE | SUSPENDED | CLOSED
   registeredAt      DateTime?
   middleName        String?
-  /// Identity-linked phone from the BVN record (AES-GCM, AAD customer-phone:<id>); the OTP channel for dashboard login.
+  /// Identity-linked phone from the BVN record (AES-GCM, AAD customer-phone:<id>); used only in financing KYC.
   phoneEncrypted    String?
   authProfile       CustomerAuthProfile?
   acquisition       CustomerAcquisition?
   merchantLinks     CustomerMerchantRelationship[]
+  portalAccount     CustomerPortalAccount?
+  externalIdentities CustomerExternalIdentity[]
 
   @@unique([environment, bvnHash])
   @@map("customers")
 }
 
-/// Credentials for the customer dashboard. Passwordless (BVN-phone OTP) is always available; a password is optional.
+/// Login identity for the customer portal. It is intentionally separate from Customer/KYC:
+/// customers may register or sign in before providing BVN during a financing application.
+model CustomerPortalAccount {
+  id                String    @id @default(uuid())
+  environment       Environment
+  email             String
+  emailNormalized   String
+  emailVerifiedAt   DateTime?
+  supabaseUserId    String
+  fullName          String
+  phoneEncrypted    String?
+  customerId        String?   @unique
+  customer          Customer? @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  status            String    @default("ACTIVE") // ACTIVE | SUSPENDED | CLOSED
+  termsAcceptedAt   DateTime?
+  termsVersion      String?
+  privacyAcceptedAt DateTime?
+  privacyVersion    String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  sessions          CustomerPortalSession[]
+  checkoutLinks     CheckoutCustomerLink[]
+  externalIdentities CustomerExternalIdentity[]
+
+  @@unique([environment, emailNormalized])
+  @@unique([environment, supabaseUserId])
+  @@map("customer_portal_accounts")
+}
+
+/// External federated identity mapping (e.g. Dear & Daily). Immutable provider+subject is the ownership key.
+model CustomerExternalIdentity {
+  id              String                 @id @default(uuid())
+  provider        String
+  subject         String
+  customerId      String?
+  portalAccountId String?
+  email           String?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  portalAccount   CustomerPortalAccount? @relation(fields: [portalAccountId], references: [id], onDelete: SetNull)
+  customer        Customer?              @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@unique([provider, subject])
+  @@index([customerId])
+  @@index([portalAccountId])
+  @@map("customer_external_identities")
+}
+
+/// Legacy customer bookkeeping. Portal authentication is represented by CustomerPortalAccount.
 model CustomerAuthProfile {
   id             String    @id @default(uuid())
   customerId     String    @unique
@@ -584,30 +634,33 @@ model CustomerMerchantRelationship {
 /// Browser session for the customer dashboard (separate from the checkout-bound CustomerSession).
 model CustomerPortalSession {
   id             String    @id @default(uuid())
-  customerId     String
+  customerId     String?
+  loginAccountId String?
+  loginAccount   CustomerPortalAccount? @relation(fields: [loginAccountId], references: [id], onDelete: Restrict)
   tokenHash      String    @unique
   csrfTokenHash  String
-  authMethod     String // CHECKOUT_OTP | LOGIN_OTP | PASSWORD
+  authMethod     String // EMAIL_OTP | GOOGLE; old sessions may contain legacy auth methods
   createdAt      DateTime  @default(now())
   lastActivityAt DateTime  @default(now())
   expiresAt      DateTime
   revokedAt      DateTime?
 
   @@index([customerId])
+  @@index([loginAccountId])
   @@map("customer_portal_sessions")
 }
 
-/// Passwordless dashboard login challenge (OTP to the BVN-linked phone). Never reveals whether an account exists.
+/// Legacy challenge rows are retained for audit/history; customer sign-in no longer accepts BVN.
 model CustomerLoginChallenge {
-  id           String    @id @default(uuid())
-  environment  Environment
-  customerId   String? // null when the identifier matched nothing: the response is identical
+  id             String    @id @default(uuid())
+  environment    Environment
+  customerId     String?
   identifierHash String
-  codeHash     String
-  attempts     Int       @default(0)
-  expiresAt    DateTime
-  consumedAt   DateTime?
-  createdAt    DateTime  @default(now())
+  codeHash       String
+  attempts       Int       @default(0)
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  createdAt      DateTime  @default(now())
 
   @@index([identifierHash, createdAt])
   @@map("customer_login_challenges")
@@ -742,10 +795,19 @@ model CheckoutSession {
   cancelUrl          String
   revisesSessionId   String?
   supersededById     String?
+  /// Opaque, partner-computed reference to the merchant's customer account (never an email or phone).
+  customerReference  String?
+  /// SHA-256 of the single-use link token the partner issued to the authenticated customer. The raw token is never stored.
+  linkTokenHash      String?       @unique
+  linkTokenExpiresAt DateTime?
+  linkConsumedAt     DateTime?
   /// Customer details the merchant already collected (AES-GCM, AAD prefill:<session id>). Never returned to the merchant.
   customerPrefillEncrypted String?
   expiresAt          DateTime
   openedAt           DateTime?
+  /// Dear & Daily demo: when the signed-in customer's checkout was recorded as submitted (sent once to the merchant
+  /// as application.submitted). A checkout-session fact only; the application state is not moved.
+  submittedAt        DateTime?
   createdAt          DateTime      @default(now())
   application        FinancingApplication?
 
@@ -1883,4 +1945,39 @@ model MerchantInvoice {
 
   @@unique([partnerId, environment, period])
   @@map("merchant_invoices")
+}
+
+/// Ownership mapping: which ARAF portal account may act for a partner's customer reference in one environment.
+/// Written only inside the link transaction after the token, the account and the email-code challenge all pass.
+/// It never holds an email address, phone number or any customer detail.
+model CheckoutCustomerLink {
+  id                String                @id @default(uuid())
+  partnerId         String
+  environment       Environment
+  customerReference String
+  portalAccountId   String
+  portalAccount     CustomerPortalAccount @relation(fields: [portalAccountId], references: [id], onDelete: Restrict)
+  linkedAt          DateTime              @default(now())
+
+  @@unique([partnerId, environment, customerReference])
+  @@index([portalAccountId])
+  @@map("checkout_customer_links")
+}
+
+
+model DdPurchaseHandoffToken {
+  id             String   @id @default(cuid())
+  transactionId  String
+  orderReference String
+  merchantId     String
+  amountKobo     Int
+  currency       String   @default("NGN")
+  tokenHash      String   @unique
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  createdAt      DateTime @default(now())
+
+  @@index([orderReference])
+  @@index([transactionId])
+  @@map("dd_purchase_handoff_tokens")
 }

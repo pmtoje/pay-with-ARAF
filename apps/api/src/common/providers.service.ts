@@ -13,6 +13,7 @@ import {
   IntegrationNotConfiguredError,
   ProviderError,
   ResendEmailProvider,
+  SmtpEmailProvider,
   SandboxAccountOpeningProvider,
   SandboxAltBankProvider,
   SandboxIdentityProvider,
@@ -128,7 +129,9 @@ export class ProvidersService {
     const emailProvider: NotificationProvider | null =
       config.RESEND_API_KEY && config.EMAIL_FROM
         ? new ResendEmailProvider({ apiKey: config.RESEND_API_KEY, from: config.EMAIL_FROM })
-        : null;
+        : config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASS && config.EMAIL_FROM
+          ? new SmtpEmailProvider({ host: config.SMTP_HOST, port: config.SMTP_PORT, user: config.SMTP_USER, pass: config.SMTP_PASS, from: config.EMAIL_FROM })
+          : null;
     const sandboxNotifications = new SandboxNotificationProvider(deps);
     this.sandbox = {
       businessRegistry: new SandboxBusinessRegistryProvider(),
@@ -164,6 +167,8 @@ export class ProvidersService {
         timeoutMs: config.SEEDFI_TIMEOUT_MS,
         // Production records never accept SeedFi staging (dummy) responses.
         rejectDummyData: config.PLATFORM_ENVIRONMENT === 'PRODUCTION',
+        // Sandbox demo: staging (dummy) answers only, never a real person's credit data.
+        requireDummyData: config.SANDBOX_DEMO_FINANCING,
       });
     }
     if (config.PAYSTACK_MODE === 'connected' && config.PAYSTACK_SECRET_KEY) {

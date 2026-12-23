@@ -35,6 +35,11 @@ const schema = z.object({
   RESEND_API_KEY: z.string().min(1).optional(),
   /** A verified Resend sender, e.g. `no-reply@araf.ng` or `Pay with ARAF <no-reply@araf.ng>`. */
   EMAIL_FROM: z.string().min(3).optional(),
+  /** SMTP (e.g. Brevo smtp-relay.brevo.com) — an alternative to Resend for EMAIL notifications/OTP. Uses EMAIL_FROM. */
+  SMTP_HOST: z.string().min(3).optional(),
+  SMTP_PORT: z.coerce.number().int().refine((p) => p === 587 || p === 465, 'SMTP_PORT must be 587 or 465').default(587),
+  SMTP_USER: z.string().min(3).optional(),
+  SMTP_PASS: z.string().min(8).optional(),
   STORAGE_DIR: z.string().default('./storage'),
   COOKIE_SECURE: z.enum(['true', 'false']).transform((v) => v === 'true'),
   WEBHOOK_ALLOW_PRIVATE_NETWORKS: z.enum(['true', 'false']).transform((v) => v === 'true'),
@@ -86,6 +91,10 @@ const schema = z.object({
   CARD_CHECK_AMOUNT_KOBO: z.coerce.number().int().min(5000).max(100000).default(5000),
   /** Customers must add a backup card before booking (true) or may skip it (false). */
   BACKUP_CARD_REQUIRED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  /** Enables BVN/credit/financing steps only after the approved ARAF integration is ready. */
+  CUSTOMER_FINANCING_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  /** Checkout sessions must carry a customer reference and link-token hash, so only the owner can open them. */
+  CHECKOUT_CUSTOMER_LINK_REQUIRED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   SANDBOX_OTP_VIA_MERCHANT_EMAIL: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   /**
    * CAC business checks (VAS Validation API). simulator = fixed fake businesses (sandbox only); connected = real CAC.
@@ -96,6 +105,15 @@ const schema = z.object({
   /** From the CAC/Oasis VAS portal. Set in the host's secret settings only — never in code, chat or logs. */
   CAC_API_KEY: z.string().min(8).optional(),
   CAC_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(8000),
+  /**
+   * Sandbox demo of the whole financing journey without the Bank connection: the customer steps run against the
+   * simulators (test BVNs only), and a simulated "demo officer" in the worker does the Bank staff steps (ARAF
+   * approval, booking, vendor payment, possession). The vendor payment is the sandbox payment simulator: no money
+   * moves. Refused anywhere but a sandbox deployment with every financial provider on its simulator.
+   */
+  SANDBOX_DEMO_FINANCING: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  /** How long the demo officer waits before each staff step, so the customer can watch the stages change. */
+  SANDBOX_DEMO_STEP_DELAY_MS: z.coerce.number().int().min(0).max(600_000).default(15_000),
 });
 
 export type AppConfig = z.infer<typeof schema> & {
@@ -122,6 +140,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (isProd) {
     if (c.PLATFORM_ENVIRONMENT !== 'PRODUCTION') problems.push('production deployments must serve PRODUCTION records');
     if (!c.COOKIE_SECURE) problems.push('COOKIE_SECURE must be true');
+    if (!c.CHECKOUT_CUSTOMER_LINK_REQUIRED) problems.push('CHECKOUT_CUSTOMER_LINK_REQUIRED must be true in production');
     if (c.WEBHOOK_ALLOW_PRIVATE_NETWORKS) problems.push('WEBHOOK_ALLOW_PRIVATE_NETWORKS must be false');
     if (Number(env.RATE_LIMIT_MULTIPLIER ?? 1) !== 1) problems.push('RATE_LIMIT_MULTIPLIER must not be set in production');
     for (const url of [c.PUBLIC_API_URL, c.CHECKOUT_BASE_URL, c.PARTNER_PORTAL_URL, c.ADMIN_PORTAL_URL]) {
@@ -131,9 +150,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (c.PLATFORM_ENVIRONMENT === 'PRODUCTION' && !isProd) problems.push('PRODUCTION records may only be served by APP_ENV=production');
   if (c.LIVE_OPERATIONS_ENABLED && !isProd) problems.push('LIVE_OPERATIONS_ENABLED is only valid in production');
   if (!(c.ENCRYPTION_ACTIVE_KEY in c.ENCRYPTION_KEYS)) problems.push('ENCRYPTION_ACTIVE_KEY not present in ENCRYPTION_KEYS');
-  if (c.RESEND_API_KEY && !c.EMAIL_FROM) problems.push('EMAIL_FROM is required when RESEND_API_KEY is set');
-  if (!c.RESEND_API_KEY && c.EMAIL_FROM) problems.push('RESEND_API_KEY is required when EMAIL_FROM is set');
+  const smtp = !!(c.SMTP_HOST || c.SMTP_USER || c.SMTP_PASS);
+  if (smtp && !(c.SMTP_HOST && c.SMTP_USER && c.SMTP_PASS)) problems.push('SMTP_HOST, SMTP_USER and SMTP_PASS must all be set to send email by SMTP');
+  if (smtp && c.RESEND_API_KEY) problems.push('Choose one email service: set either RESEND_API_KEY or the SMTP_* settings, not both');
+  if ((c.RESEND_API_KEY || smtp) && !c.EMAIL_FROM) problems.push('EMAIL_FROM is required when an email service (Resend or SMTP) is set');
+  if (!c.RESEND_API_KEY && !smtp && c.EMAIL_FROM) problems.push('EMAIL_FROM needs an email service: set RESEND_API_KEY or the SMTP_* settings');
   if ((c.ARAF_MODE === 'connected' || c.ARAF_SSO_ENABLED) && (!c.ARAF_BASE_URL || !c.ARAF_INTEGRATION_SECRET)) problems.push('ARAF_BASE_URL and ARAF_INTEGRATION_SECRET are required to connect to ARAF');
+  if (c.SANDBOX_DEMO_FINANCING) {
+    // Demo only: never with live records, the real Bank, or any provider that could move money or see a real BVN.
+    if (isProd || c.PLATFORM_ENVIRONMENT !== 'SANDBOX') problems.push('SANDBOX_DEMO_FINANCING is only allowed in a sandbox deployment');
+    if (c.LIVE_OPERATIONS_ENABLED) problems.push('SANDBOX_DEMO_FINANCING cannot run with LIVE_OPERATIONS_ENABLED');
+    if (c.ARAF_MODE !== 'simulator') problems.push('SANDBOX_DEMO_FINANCING needs ARAF_MODE=simulator (the demo officer stands in for the Bank)');
+    // SeedFi may be connected with a STAGING key: the demo then accepts only responses marked as dummy data.
+    if (c.PERICULUM_MODE !== 'simulator') problems.push('SANDBOX_DEMO_FINANCING needs PERICULUM_MODE on its simulator');
+    if (c.PAYSTACK_MODE === 'connected' && !c.PAYSTACK_SECRET_KEY?.startsWith('sk_test_')) problems.push('SANDBOX_DEMO_FINANCING allows Paystack only with a TEST secret key');
+  }
+  const demoFinancing = c.SANDBOX_DEMO_FINANCING && c.PLATFORM_ENVIRONMENT === 'SANDBOX' && !isProd;
+  if (c.CUSTOMER_FINANCING_ENABLED && c.APP_ENV !== 'test' && c.ARAF_MODE !== 'connected' && !demoFinancing) problems.push('CUSTOMER_FINANCING_ENABLED requires the approved ARAF connection');
   if (isProd && c.ARAF_BASE_URL && !c.ARAF_BASE_URL.startsWith('https://')) problems.push('ARAF_BASE_URL must use https');
   if (isProd && c.STAFF_EMAIL_DOMAINS.split(',').some((d) => d.trim().endsWith('.example'))) problems.push('STAFF_EMAIL_DOMAINS must not include example domains in production');
   if (c.SEEDFI_MODE === 'connected' && (!c.SEEDFI_BASE_URL || !c.SEEDFI_API_KEY)) problems.push('SEEDFI_BASE_URL and SEEDFI_API_KEY are required when SEEDFI_MODE=connected');
@@ -150,7 +183,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (c.SANDBOX_OTP_VIA_MERCHANT_EMAIL && (isProd || c.PLATFORM_ENVIRONMENT === 'PRODUCTION')) problems.push('SANDBOX_OTP_VIA_MERCHANT_EMAIL is sandbox-only');
   if (problems.length) throw new Error(`Unsafe configuration refused: ${problems.join('; ')}`);
   const isSandbox = c.PLATFORM_ENVIRONMENT === 'SANDBOX';
-  return { ...c, API_PORT: apiPort, isSandbox, sandboxToolsEnabled: isSandbox && !isProd, staffEmailDomains: c.STAFF_EMAIL_DOMAINS.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean) };
+  // The sandbox demo switches the financing journey on (simulators only, checked above).
+  return { ...c, CUSTOMER_FINANCING_ENABLED: c.CUSTOMER_FINANCING_ENABLED || demoFinancing, API_PORT: apiPort, isSandbox, sandboxToolsEnabled: isSandbox && !isProd, staffEmailDomains: c.STAFF_EMAIL_DOMAINS.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean) };
 }
 
 export const CONFIG = Symbol('CONFIG');

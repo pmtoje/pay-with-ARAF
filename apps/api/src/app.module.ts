@@ -21,9 +21,12 @@ import { NotificationsService } from './notifications/notifications.service';
 import { AppContextService } from './applications/app-context.service';
 import { CheckoutService } from './checkout/checkout.service';
 import { PartnerApiController } from './checkout/partner-api.controller';
+import { DdHandoffController } from './checkout/dd-handoff.controller';
 import { JourneyService } from './customer/journey.service';
 import { StatementsService } from './customer/statements.service';
 import { CustomerController } from './customer/customer.controller';
+import { AccountService } from './customer-account/account.service';
+import { CustomerAccountController } from './customer-account/account.controller';
 import { EligibilityService } from './credit/eligibility.service';
 import { ReviewsService } from './credit/reviews.service';
 import { ArafService } from './araf/araf.service';
@@ -36,8 +39,7 @@ import { AdminController } from './admin/admin.controller';
 import { CallbacksController, SandboxController } from './sandbox/sandbox.controller';
 import { HealthController } from './health/health.controller';
 import { WorkerService } from './worker/worker.service';
-import { AccountService } from './customer-account/account.service';
-import { CustomerAccountController } from './customer-account/account.controller';
+import { DemoOfficerService } from './sandbox/demo-officer.service';
 
 const SERVICES = [
   PrismaService,
@@ -60,6 +62,7 @@ const SERVICES = [
   CheckoutService,
   JourneyService,
   StatementsService,
+  AccountService,
   EligibilityService,
   ReviewsService,
   ArafService,
@@ -68,12 +71,12 @@ const SERVICES = [
   BackupCardService,
   ReportsService,
   AdminService,
-  AccountService,
+  DemoOfficerService,
   WorkerService,
 ];
 
 @Module({
-  controllers: [AuthController, PartnerApiController, CustomerController, CustomerAccountController, AdminController, PartnerPortalController, SandboxController, CallbacksController, HealthController],
+  controllers: [AuthController, PartnerApiController, DdHandoffController, CustomerController, CustomerAccountController, AdminController, PartnerPortalController, SandboxController, CallbacksController, HealthController],
   providers: [
     { provide: CONFIG, useFactory: () => loadConfig() },
     ...SERVICES,

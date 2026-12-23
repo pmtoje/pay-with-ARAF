@@ -56,16 +56,19 @@ export function deriveCustomerStatus(state: ApplicationState): CustomerStatus {
     case 'OFFER_PRESENTED':
       return C('REVIEW_OFFER', 'Review your financing offer', 'This is an indicative offer. Final approval follows our review.', 'action');
     case 'OFFER_ACCEPTED':
+      return C('TRACK', 'Accepted', 'You accepted the financing offer. Your application is being prepared for submission.', 'progress');
     case 'ARAF_SUBMISSION_PENDING':
-      return C('SUBMIT', 'Submitting your application', 'We are submitting your application for review. It is not yet approved.', 'progress');
+      return C('SUBMIT', 'Submitting application', 'We are submitting your application for review. It is not yet approved.', 'progress');
     case 'ARAF_SUBMITTED':
+      return C('TRACK', 'Awaiting Approval', 'Your application has been submitted and is awaiting approval. It is not yet approved.', 'progress');
     case 'ARAF_UNDER_REVIEW':
-      return C('TRACK', 'Application under review', 'Your application has been received and is being reviewed. It is not yet approved.', 'progress');
+      return C('TRACK', 'Under Review', 'Your application is under review. It is not yet approved; we will notify you when there is a decision.', 'progress');
     case 'ADDITIONAL_INFORMATION_REQUIRED':
       return C('TRACK', 'Additional information required', 'We need a little more information to finish checking your application.', 'action');
     case 'FINANCING_APPROVED':
+      return C('TRACK', 'Approved', 'Your financing has been approved. Next steps will follow.', 'success');
     case 'DOCUMENTATION_PENDING':
-      return C('TRACK', 'Financing approved — documents required', 'Review and sign your financing documents.', 'action');
+      return C('TRACK', 'Approved — documents required', 'Your financing is approved. Review and sign your financing documents.', 'action');
     case 'MANDATE_PENDING':
       return C('TRACK', 'Set up your repayments', 'Authorise your direct debit and add a backup debit card to continue.', 'action');
     case 'BOOKING_PENDING':
@@ -82,7 +85,7 @@ export function deriveCustomerStatus(state: ApplicationState): CustomerStatus {
     case 'COMPLETED':
       return C('TRACK', 'Delivered', 'Your item has been delivered. Repayments follow your agreed schedule.', 'success');
     case 'DECLINED':
-      return C('TRACK', 'Not eligible', 'We are unable to offer financing for this purchase.', 'negative');
+      return C('TRACK', 'Rejected', 'We are unable to offer financing for this purchase.', 'negative');
     case 'CANCELLED':
       return C('TRACK', 'Cancelled', 'This financing application has been cancelled.', 'negative');
     case 'EXPIRED':
@@ -186,3 +189,39 @@ export const FUNNEL_STAGES: Array<{ key: string; label: string; reachedAt: Appli
   { key: 'paid', label: 'Vendor paid', reachedAt: 'VENDOR_PAYMENT_CONFIRMED' },
   { key: 'delivered', label: 'Goods delivered', reachedAt: 'GOODS_DELIVERED' },
 ];
+
+// ---- Approval tracker (customer-facing, five stages) ---------------------------------------------------------
+
+export type TrackerStage = 'SUBMITTED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'FAILED';
+
+/** The five stages shown to the customer, in display order. Approved, Rejected and Failed are alternative outcomes. */
+export const TRACKER_STAGES: ReadonlyArray<{ stage: TrackerStage; label: string }> = [
+  { stage: 'SUBMITTED', label: 'Submitted' },
+  { stage: 'PENDING_APPROVAL', label: 'Yet to be approved' },
+  { stage: 'APPROVED', label: 'Approved' },
+  { stage: 'REJECTED', label: 'Rejected' },
+  { stage: 'FAILED', label: 'Failed' },
+];
+
+const TRACKER_SUBMITTED: readonly ApplicationState[] = ['OFFER_ACCEPTED', 'ARAF_SUBMISSION_PENDING', 'ARAF_SUBMITTED'];
+const TRACKER_PENDING: readonly ApplicationState[] = ['ARAF_UNDER_REVIEW', 'ADDITIONAL_INFORMATION_REQUIRED'];
+const TRACKER_APPROVED: readonly ApplicationState[] = [
+  'FINANCING_APPROVED', 'DOCUMENTATION_PENDING', 'MANDATE_PENDING', 'BOOKING_PENDING', 'FINANCING_BOOKED', 'VENDOR_PAYMENT_PENDING',
+  'VENDOR_PAYMENT_CONFIRMED', 'RELEASE_AUTHORIZED', 'GOODS_DISPATCHED', 'GOODS_DELIVERED', 'COMPLETED',
+];
+
+/**
+ * Which tracker stage the customer is at. With financing switched off (the Dear & Daily demo: no BVN, no credit
+ * check, no ARAF), a checkout that reached Pay with ARAF is shown as Submitted and goes no further. Otherwise the
+ * stage follows the application: null while the customer is still completing the journey (or during an operations
+ * exception), so no stage is shown before there is something to track.
+ */
+export function deriveTrackerStage(state: ApplicationState, financingEnabled: boolean): TrackerStage | null {
+  if (state === 'DECLINED') return 'REJECTED';
+  if (state === 'CANCELLED' || state === 'EXPIRED') return 'FAILED';
+  if (TRACKER_APPROVED.includes(state)) return 'APPROVED';
+  if (TRACKER_PENDING.includes(state)) return 'PENDING_APPROVAL';
+  if (TRACKER_SUBMITTED.includes(state)) return 'SUBMITTED';
+  if (state === 'EXCEPTION') return null;
+  return financingEnabled ? null : 'SUBMITTED';
+}

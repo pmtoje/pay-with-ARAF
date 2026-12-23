@@ -1,6 +1,7 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
+import { AppError } from '../common/errors';
 import { Ctx, CustomerPortal, Public, type AuthedRequest } from '../auth/auth.guard';
 import { EligibilityService } from '../credit/eligibility.service';
 import { AccountService } from './account.service';
@@ -21,32 +22,7 @@ export class CustomerAccountController {
     return req.customerPortal!.customerId;
   }
 
-  // ---- Authentication (passwordless: OTP to the phone linked to the BVN record) -----------------------------
-
-  @Post('auth/otp/request')
-  @HttpCode(200)
-  @Public()
-  requestOtp(@Body() body: unknown, @Ctx() req: AuthedRequest) {
-    const { bvn } = z.object({ bvn: z.string().max(20) }).strict().parse(body);
-    return this.accounts.requestLoginOtp(bvn, req);
-  }
-
-  @Post('auth/otp/verify')
-  @HttpCode(200)
-  @Public()
-  verifyOtp(@Body() body: unknown, @Ctx() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
-    const { bvn, code } = z.object({ bvn: z.string().max(20), code: z.string().regex(/^\d{6}$/) }).strict().parse(body);
-    return this.accounts.verifyLoginOtp(bvn, code, res, req);
-  }
-
-  /** Redeem the single-use token issued by an OTP-verified checkout for a dashboard session. */
-  @Post('auth/handoff')
-  @HttpCode(200)
-  @Public()
-  handoff(@Body() body: unknown, @Ctx() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
-    const { token } = z.object({ token: z.string().min(20).max(200) }).strict().parse(body);
-    return this.accounts.redeemHandoff(token, res, req);
-  }
+  // ---- Customer portal authentication: Dear & Daily sign-in only (auth/dear-daily/exchange) ------------------
 
   @Post('auth/logout')
   @HttpCode(200)
@@ -56,55 +32,118 @@ export class CustomerAccountController {
     return { ok: true };
   }
 
+  // ---- Terms: shown on the first visit, accepted only by the customer ------------------------------------------
+
+  @Get('terms')
+  @CustomerPortal()
+  terms(@Ctx() req: AuthedRequest) {
+    return this.accounts.portalTerms(req.customerPortal!.loginAccountId);
+  }
+
+  @Post('terms/accept')
+  @HttpCode(200)
+  @CustomerPortal()
+  acceptTerms(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    const input = z.object({ accept: z.literal(true), terms_version: z.string().min(1).max(40), privacy_version: z.string().min(1).max(40) }).strict().parse(body);
+    return this.accounts.acceptPortalTerms(req.customerPortal!.loginAccountId, { termsVersion: input.terms_version, privacyVersion: input.privacy_version }, req.actor);
+  }
+
   // ---- Dashboard ----------------------------------------------------------------------------------------------
 
   @Get('profile')
   @CustomerPortal()
   profile(@Ctx() req: AuthedRequest) {
-    return this.accounts.profile(this.id(req));
+    return this.accounts.portalProfile(req.customerPortal!.loginAccountId, this.id(req));
   }
 
   @Get('applications')
   @CustomerPortal()
   applications(@Ctx() req: AuthedRequest) {
-    return this.accounts.applications(this.id(req));
+    const customerId = this.id(req);
+    return customerId ? this.accounts.applications(customerId) : { applications: [] };
   }
 
   @Get('financing')
   @CustomerPortal()
   financing(@Ctx() req: AuthedRequest) {
-    return this.accounts.financing(this.id(req));
+    const customerId = this.id(req);
+    return customerId ? this.accounts.financing(customerId) : { financing: [] };
   }
 
   @Get('purchases')
   @CustomerPortal()
   purchases(@Ctx() req: AuthedRequest) {
-    return this.accounts.purchases(this.id(req));
+    const customerId = this.id(req);
+    return customerId ? this.accounts.purchases(customerId) : { purchases: [] };
   }
 
   @Get('documents')
   @CustomerPortal()
   documents(@Ctx() req: AuthedRequest) {
-    return this.accounts.documents(this.id(req));
+    const customerId = this.id(req);
+    return customerId ? this.accounts.documents(customerId) : { acknowledgements: [], accepted_offers: [], financing_documents: [] };
+  }
+
+  /** Customer-owned in-app notifications. The recipient filter comes from the portal session, never the browser. */
+  @Get('notifications')
+  @CustomerPortal()
+  notifications(@Ctx() req: AuthedRequest) {
+    const customerId = this.id(req);
+    const loginAccountId = req.customerPortal?.loginAccountId;
+    return customerId && loginAccountId ? this.accounts.notifications(loginAccountId, customerId) : { notifications: [] };
+  }
+
+  /** Mark only the signed-in customer's own notifications as read. */
+  @Post('notifications/read')
+  @HttpCode(200)
+  @CustomerPortal()
+  markNotificationsRead(@Body() body: unknown, @Ctx() req: AuthedRequest) {
+    const input = z.object({ ids: z.array(z.string().uuid()).max(50).optional() }).strict().parse(body ?? {});
+    const customerId = this.id(req);
+    const loginAccountId = req.customerPortal?.loginAccountId;
+    return customerId && loginAccountId
+      ? this.accounts.markNotificationsRead(loginAccountId, customerId, input.ids)
+      : { marked: 0 };
   }
 
   /** Immutable acceptance evidence for one of the customer's own applications (404 for anyone else's). */
   @Get('applications/:reference/acceptance-record')
   @CustomerPortal()
   acceptanceRecord(@Param('reference') reference: string, @Ctx() req: AuthedRequest) {
-    return this.accounts.acceptanceRecords(this.id(req), reference);
+    const customerId = this.id(req);
+    if (!customerId) throw new AppError('NOT_FOUND');
+    return this.accounts.acceptanceRecords(customerId, reference);
   }
 
   /** Downloadable acknowledgement of the accepted indicative offer (existing offer-summary PDF). */
   @Get('applications/:reference/acknowledgement.pdf')
   @CustomerPortal()
   async acknowledgement(@Param('reference') reference: string, @Ctx() req: AuthedRequest, @Res() res: Response) {
-    const app = await this.accounts.ownedApplication(this.id(req), reference);
+    const customerId = this.id(req);
+    if (!customerId) return res.status(404).json({ error: { code: 'NOT_FOUND' } });
+    const app = await this.accounts.ownedApplication(customerId, reference);
     const offerId = await this.accounts.acceptedOfferId(app.id);
     if (!offerId) return res.status(404).json({ error: { code: 'NOT_FOUND' } });
     const pdf = await this.eligibility.offerSummaryPdf(app.id, offerId);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', 'attachment; filename="araf-application-acknowledgement.pdf"');
     return res.send(pdf);
+  }
+
+  /**
+   * Dear & Daily federated handoff exchange (server-to-server verified). No browser-supplied identity is trusted.
+   */
+  @Post('auth/dear-daily/exchange')
+  @HttpCode(200)
+  @Public()
+  exchangeDearDaily(@Body() body: unknown, @Ctx() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
+    const input = z.object({
+      code: z.string().min(10).max(2048),
+      state: z.string().min(16).max(2048),
+      nonce: z.string().min(16).max(2048),
+      redirect_uri: z.string().url(),
+      client_id: z.string().min(1).max(200),
+    }).strict().parse(body);
+    return this.accounts.exchangeDearDailyIdentity({ code: input.code, state: input.state, nonce: input.nonce, redirectUri: input.redirect_uri, clientId: input.client_id }, res, req);
   }
 }

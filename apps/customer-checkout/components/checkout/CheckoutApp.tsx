@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Skeleton, Stepper, createApiClient, formatNaira } from '@araf/ui';
+import { Alert, Button, Logo, Skeleton, Stepper, createApiClient, formatNaira } from '@araf/ui';
 import { base as baseOf, errorCode, safeHref, type Api } from '@/lib/api';
 import { FAST_POLL, SLOW_POLL, STEPS, stageIndex } from '@/lib/journey';
 import type { Summary, View } from '@/lib/types';
@@ -12,6 +12,7 @@ import { StepRouter } from './StepRouter';
 import { ErrorNotice, MerchantLink, SecurityNote } from './ui';
 import { CancelApplication } from './steps/Cancel';
 import { initEmbed, isEmbedded, post } from '@/lib/embed';
+import { DearDailyJourney } from './DearDailyJourney';
 
 export type ReturnAction =
   | { kind: 'account-opening'; state: string | null }
@@ -41,7 +42,33 @@ function writeStored(id: string, token: string | null) {
   }
 }
 
-type Phase = { kind: 'loading' } | { kind: 'ready' } | { kind: 'expired'; reason?: string } | { kind: 'error'; error: unknown };
+/**
+ * A Dear & Daily checkout belongs to the Dear & Daily customer who placed the order. When this browser is not yet
+ * signed in to Pay with ARAF as that customer, go straight through Dear & Daily sign-in and come back here: the
+ * customer is already signed in at Dear & Daily, so there is no sign-in or sign-up screen in between. Tried at most
+ * once per checkout every two minutes, so a refusal can never become a redirect loop.
+ */
+const ddKey = (id: string) => `araf_dd_signin_${id}`;
+function startDearDailySignIn(sessionId: string): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(ddKey(sessionId)) ?? 0);
+    if (Date.now() - last < 120_000) return false;
+    sessionStorage.setItem(ddKey(sessionId), String(Date.now()));
+  } catch {
+    return false; // no storage: cannot guard against a loop, so do not redirect automatically
+  }
+  window.location.assign(`/api/customer/auth/dear-daily/start?return_to=${encodeURIComponent(`/c/${sessionId}`)}`);
+  return true;
+}
+function clearDearDailySignIn(sessionId: string) {
+  try {
+    sessionStorage.removeItem(ddKey(sessionId));
+  } catch {
+    /* ignore */
+  }
+}
+
+type Phase = { kind: 'loading' } | { kind: 'ready' } | { kind: 'checkout-only' } | { kind: 'expired'; reason?: string } | { kind: 'error'; error: unknown };
 
 export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; returnAction?: ReturnAction }) {
   const tokenRef = useRef<string | null>(null);
@@ -90,12 +117,25 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
     (async () => {
       let s: Summary;
       try {
-        s = await api.get<Summary>(base);
+        const raw = await api.get<Summary | { status: 'SIGN_IN_REQUIRED' }>(base);
+        // A linked checkout reveals nothing to a visitor without its browser session.
+        if ('status' in raw && raw.status === 'SIGN_IN_REQUIRED') {
+          setPhase({ kind: 'error', error: Object.assign(new Error('SIGN_IN_REQUIRED'), { code: 'SIGN_IN_REQUIRED' }) });
+          return;
+        }
+        s = raw as Summary;
       } catch (e) {
+        const code = errorCode(e);
+        if ((code === 'SIGN_IN_REQUIRED' || code === 'CHECKOUT_OTHER_ACCOUNT') && !embedded && startDearDailySignIn(sessionId)) return;
         setPhase({ kind: 'error', error: e });
         return;
       }
+      clearDearDailySignIn(sessionId);
       setSummary(s);
+      if (!s.financing_enabled) {
+        setPhase({ kind: 'checkout-only' });
+        return;
+      }
       const stored = readStored(sessionId);
       if (stored) {
         tokenRef.current = stored;
@@ -114,7 +154,7 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
       }
       await openSession();
     })();
-  }, [api, base, openSession, sessionId, setToken]);
+  }, [api, base, embedded, openSession, sessionId, setToken]);
 
   const refresh = useCallback(async () => {
     try {
@@ -279,6 +319,7 @@ export function CheckoutApp({ sessionId, returnAction }: { sessionId: string; re
   }, [view]);
 
   if (phase.kind === 'loading' || (phase.kind === 'ready' && (!summary || !view))) return <LoadingScreen summary={summary} />;
+  if (phase.kind === 'checkout-only' && summary) return <DearDailyJourney summary={summary} />;
   if (phase.kind === 'expired' || phase.kind === 'error' || !summary || !view) {
     return <UnavailableScreen summary={summary} phase={phase} onRetry={() => window.location.reload()} />;
   }

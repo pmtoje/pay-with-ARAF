@@ -2,10 +2,11 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { Response } from 'express';
 import { z } from 'zod';
-import { classifyScore, customerCreditMessage, isAgeEligible, isValidBvnFormat, type ApplicationState } from '@araf/business-rules';
+import { classifyScore, customerCreditMessage, deriveTrackerStage, isAgeEligible, isValidBvnFormat, type ApplicationState } from '@araf/business-rules';
 import { ALTBANK_BANK_CODE, ProviderError, APP_IDENTITY } from '@araf/integrations';
 import { ownershipConfidence } from './ownership';
 import { generateNumericOtp, hashOtp, maskAccountNumber, maskEmail, maskPhone, randomToken, safeEqual, sha256Hex, signStateToken, verifyOtp, verifyStateToken, hmacSha256Hex } from '@araf/security';
+import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto';
 import type { FinancingApplication } from '@araf/database';
 import { CONFIG, type AppConfig } from '../config';
 import { AppError, fail } from '../common/errors';
@@ -18,8 +19,11 @@ import { customerStatus, equityView, n } from '../applications/presenters';
 import { WebhooksService } from '../webhooks/webhooks.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ArafReportingService } from '../araf/araf-reporting.service';
-import { AccountService, DOCUMENTS } from '../customer-account/account.service';
-import { CUSTOMER_COOKIE, type AuthedRequest } from '../auth/auth.guard';
+import { CUSTOMER_COOKIE, CUSTOMER_PORTAL_COOKIE, type AuthedRequest } from '../auth/auth.guard';
+import { portalTermsStatus } from '../customer-account/documents';
+import { DD_PROVIDER, ddCustomerReference, decideLinkConsumption, decideOpen, linkTokenHash as hashLinkToken, summaryVisibility } from '@araf/security';
+import { AccountService } from '../customer-account/account.service';
+import { DOCUMENTS } from '../customer-account/documents';
 
 export const CONSENTS = {
   ARAF_REGISTRATION_TERMS: { version: DOCUMENTS.REGISTRATION_TERMS.version, required: true, basis: 'CONTRACT', provider: null, text: DOCUMENTS.REGISTRATION_TERMS.text },
@@ -147,8 +151,64 @@ export class JourneyService {
     return s?.customerPrefillEncrypted ? this.crypto.decryptJson<MerchantPrefill>(s.customerPrefillEncrypted, `prefill:${sessionId}`) : {};
   }
 
-  async summary(sessionId: string) {
+  private async verifyDdPurchaseHandoff(orderReference: string, amountKobo: number): Promise<void> {
+    const base = process.env.DD_APP_URL || process.env.NEXT_PUBLIC_DD_APP_URL;
+    const secret = process.env.DD_ARAF_HANDOFF_SECRET;
+    const pub = process.env.DD_ARAF_HANDOFF_PUBLIC_KEY;
+    if (!base || !secret || !pub) return; // not configured
+    const res = await fetch(base.replace(/\/$/,'') + '/api/araf/purchase/token?order_reference=' + encodeURIComponent(orderReference), {
+      headers: { 'x-araf-handoff-secret': secret },
+      
+    });
+    if (res.status === 404) throw new AppError('INVALID_STATE', undefined, 'Dear & Daily purchase handoff token not found');
+    if (!res.ok) throw new AppError('INVALID_STATE', undefined, 'Unable to verify Dear & Daily purchase handoff');
+    const data = await res.json().catch(() => null) as { token?: string } | null;
+    const token = data?.token;
+    if (!token) throw new AppError('INVALID_STATE', undefined, 'Missing Dear & Daily purchase handoff token');
+    const parts = token.split('.');
+    if (parts.length < 2 || parts.length > 3) throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff token');
+    const payloadB64 = parts.length === 3 ? parts[1] : parts[0];
+    const sigB64 = parts.length === 3 ? parts[2] : parts[1];
+    const signedData = parts.length === 3 ? (parts[0] + '.' + parts[1]) : parts[0];
+    if (parts.length === 3) {
+      const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as { alg?: string; typ?: string };
+      if (header.alg !== 'EdDSA' || header.typ !== 'DD-ARAF-PURCHASE') throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff token');
+    }
+    const key = createPublicKey({ key: Buffer.from(pub, 'base64'), format: 'der', type: 'spki' });
+    const ok = verifySignature(null, Buffer.from(signedData), key, Buffer.from(sigB64, 'base64url'));
+    if (!ok) throw new AppError('INVALID_STATE', undefined, 'Invalid Dear & Daily purchase handoff signature');
+    const claims = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as { order_reference: string; amount_kobo: number; currency: string; exp: number; iat: number; iss: string; aud: string; merchant_id: string; transaction_id: string; customer_ref?: string };
+    const now = Math.floor(Date.now() / 1000);
+    if (claims.exp < now) throw new AppError('INVALID_STATE', undefined, 'Dear & Daily purchase handoff expired');
+    if (claims.currency !== 'NGN' || claims.order_reference !== orderReference || claims.amount_kobo !== amountKobo) {
+      throw new AppError('INVALID_STATE', undefined, 'Dear & Daily purchase handoff mismatch');
+    }
+    const iss = process.env.DD_ARAF_HANDOFF_ISSUER ?? 'dear-daily';
+    const aud = process.env.DD_ARAF_HANDOFF_AUDIENCE ?? 'pay-with-araf';
+    if (claims.iss !== iss || claims.aud !== aud) throw new AppError('INVALID_STATE', undefined, 'Dear & Daily purchase handoff mismatch');
+    if (!claims.customer_ref) throw new AppError('INVALID_STATE', undefined, 'Dear & Daily handoff customer reference missing');
+    // Record in ARAF DB for replay/audit (best effort; atomic endpoint is also available).
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    try {
+      await this.prisma.$executeRaw`
+        INSERT INTO "dd_purchase_handoff_tokens" ("id","transactionId","orderReference","merchantId","amountKobo","currency","tokenHash","expiresAt","createdAt")
+        VALUES (${'ddht_' + tokenHash.slice(0, 24)}, ${claims.transaction_id}, ${claims.order_reference}, ${claims.merchant_id}, ${claims.amount_kobo}, ${claims.currency}, ${tokenHash}, ${new Date(claims.exp * 1000)}, ${new Date()})
+        ON CONFLICT ("tokenHash") DO NOTHING
+      `;
+    } catch {
+      // table may not exist yet in demo; signature/claim verification above already enforced
+    }
+  }
+
+  async summary(sessionId: string, req?: AuthedRequest) {
     const { session, app } = await this.appBySession(sessionId);
+    // DD-originated purchases require authenticated portal identity bound to the same DD customer.
+    const portal = await this.assertDdPortalIdentity(session as any, req, null);
+    // A linked checkout reveals nothing (not even the order reference) to a visitor without its browser session.
+    const cookieMatches = await this.cookieMatches(app.id, req);
+    if (summaryVisibility({ linked: !!(session.customerReference && session.linkTokenHash), cookieMatchesSession: cookieMatches }) === 'generic') {
+      return { status: 'SIGN_IN_REQUIRED' as const };
+    }
     const pre = await this.prefillFor(session.id);
     const partner = await this.prisma.partner.findUniqueOrThrow({ where: { id: session.partnerId }, select: { tradingName: true, websiteUrl: true } });
     // Websites allowed to embed this checkout (approved partner origins for this environment).
@@ -159,6 +219,7 @@ export class JourneyService {
       session_id: session.id,
       application_reference: app.reference,
       partner: { name: partner.tradingName, website: partner.websiteUrl },
+      merchant_order_reference: session.order.merchantOrderReference,
       currency: 'NGN',
       amount: n(session.amountKobo),
       items: session.order.items.map((i) => ({ name: i.name, quantity: i.quantity, unit_amount: n(i.unitAmountKobo), line_amount: n(i.lineAmountKobo), category: i.category })),
@@ -185,12 +246,91 @@ export class JourneyService {
       superseded_by: session.supersededById,
       sandbox: app.environment === 'SANDBOX',
       identity_verified: !['CREATED', 'IDENTITY_PENDING'].includes(app.status),
+      financing_enabled: this.config.CUSTOMER_FINANCING_ENABLED,
+      // Five-stage approval tracker shown to the customer (Submitted, Yet to be approved, Approved, Rejected, Failed).
+      tracker_stage: deriveTrackerStage(app.status as ApplicationState, this.config.CUSTOMER_FINANCING_ENABLED),
+      // Dear & Daily checkouts: the Pay with ARAF Terms and Privacy Notice the customer must accept on the first visit.
+      portal_terms: portal ? portal.terms : null,
+      submitted_at: session.submittedAt,
     };
+  }
+
+  /**
+   * Dear & Daily demo (financing off): record the signed-in customer's checkout as submitted, once, and tell Dear &
+   * Daily with the signed `application.submitted` webhook (outbox, same transaction). Only the checkout's own Dear &
+   * Daily customer, after accepting the Pay with ARAF terms, can do this. The application state is not moved: there
+   * is no credit check or ARAF review in the demo, so this is a checkout-session fact (submittedAt), not a transition.
+   */
+  async submitForReview(sessionId: string, req: AuthedRequest) {
+    if (this.config.CUSTOMER_FINANCING_ENABLED) throw new AppError('INVALID_STATE', undefined, 'With financing enabled, submission follows the financing journey.');
+    const { session, app } = await this.appBySession(sessionId);
+    const portal = await this.assertDdPortalIdentity(session as any, req, null);
+    if (!portal) throw new AppError('FORBIDDEN', undefined, 'Only Dear & Daily checkouts are submitted this way.');
+    if (portal.terms.required) throw new AppError('TERMS_REQUIRED');
+    if (['SUPERSEDED', 'CANCELLED'].includes(session.status)) throw new AppError('CHECKOUT_EXPIRED');
+    await this.prisma.$transaction(async (tx) => {
+      // Only the request that moves submittedAt from null emits the webhook, so repeats never send it twice.
+      const { count } = await tx.checkoutSession.updateMany({ where: { id: session.id, submittedAt: null }, data: { submittedAt: new Date() } });
+      if (count !== 1) return;
+      await this.emitMerchant(tx, app, 'application.submitted', { status: 'SUBMITTED', tracker_stage: 'SUBMITTED' });
+      await this.notifyCustomer(tx, app, 'APPLICATION_SUBMITTED');
+      await this.audit.record({ ...req.actor, type: 'CUSTOMER', id: portal.portalAccountId }, {
+        action: 'checkout.submitted',
+        resourceType: 'CHECKOUT_SESSION',
+        resourceId: session.id,
+        after: { application_reference: app.reference, merchant_order_reference: session.order.merchantOrderReference },
+      }, tx);
+    });
+    const { submittedAt } = await this.prisma.checkoutSession.findUniqueOrThrow({ where: { id: session.id }, select: { submittedAt: true } });
+    return { submitted: true as const, submitted_at: submittedAt, tracker_stage: 'SUBMITTED' as const };
+  }
+
+  financingEnabled() {
+    return this.config.CUSTOMER_FINANCING_ENABLED;
+  }
+
+  /** True only when this browser holds the active customer session of this application. */
+  private async cookieMatches(applicationId: string, req?: AuthedRequest): Promise<boolean> {
+    const token = req?.cookies?.[CUSTOMER_COOKIE];
+    if (typeof token !== 'string' || !token) return false;
+    const session = await this.prisma.customerSession.findUnique({ where: { tokenHash: this.crypto.tokenHash(token) } });
+    return !!session && session.applicationId === applicationId && !session.revokedAt && session.expiresAt.getTime() > Date.now();
+  }
+
+  /**
+   * Consume a single-use link token for a checkout. Requires an authenticated customer account. This branch
+   * has no customer account layer yet, so the caller passes accountAuthenticated=false and every attempt fails
+   * closed with SIGN_IN_REQUIRED. The consumption logic is in place for when the account layer exists.
+   */
+  async link(sessionId: string, token: string, accountAuthenticated: boolean) {
+    const { session } = await this.appBySession(sessionId);
+    const decision = decideLinkConsumption(
+      {
+        id: session.id,
+        partnerId: session.partnerId,
+        environment: session.environment,
+        customerReference: session.customerReference,
+        linkTokenHash: session.linkTokenHash,
+        linkTokenExpiresAt: session.linkTokenExpiresAt,
+        linkConsumedAt: session.linkConsumedAt,
+      },
+      { sessionId, partnerId: session.partnerId, environment: session.environment, token, accountAuthenticated, now: new Date() },
+    );
+    if (!decision.ok) throw new AppError(decision.reason === 'WRONG_SESSION' ? 'LINK_TOKEN_INVALID' : decision.reason);
+    // Atomic single use: only one request can move linkConsumedAt from null.
+    const { count } = await this.prisma.checkoutSession.updateMany({
+      where: { id: session.id, linkConsumedAt: null, linkTokenHash: hashLinkToken(token) },
+      data: { linkConsumedAt: new Date() },
+    });
+    if (count !== 1) throw new AppError('LINK_TOKEN_USED');
+    return { linked: true as const };
   }
 
   /** Start (or restart) the hosted-checkout browser session. */
   async open(sessionId: string, req: AuthedRequest, res: Response) {
     const { session, app } = await this.appBySession(sessionId);
+    // DD-originated purchases require authenticated portal identity bound to the same DD customer.
+    await this.assertDdPortalIdentity(session as any, req, null);
     // Checkout expiry only limits the origination window. Once an offer has been accepted, the
     // customer must always be able to return (with OTP re-authentication) to track and act.
     const { EXPIRABLE_APPLICATION_STATES } = await import('@araf/business-rules');
@@ -198,12 +338,17 @@ export class JourneyService {
     if (['SUPERSEDED'].includes(session.status) || (originating && (session.expiresAt.getTime() < Date.now() || ['EXPIRED', 'CANCELLED'].includes(session.status)))) {
       throw new AppError('CHECKOUT_EXPIRED');
     }
+    // Opening issues a NEW, unverified browser session and never revokes another one, so a visitor with only the
+    // link cannot lock the customer out. Other sessions are closed only after this one passes the one-time code
+    // (closeOtherSessions). A linked checkout cannot be opened without the browser that consumed its link.
+    const cookieMatches = await this.cookieMatches(app.id, req);
+    if (decideOpen({ linked: !!(session.customerReference && session.linkTokenHash), cookieMatchesSession: cookieMatches }) === 'sign_in_required') {
+      throw new AppError('SIGN_IN_REQUIRED');
+    }
     await this.rateLimit.hit(`cx-open:${req.ip}`, 60, 300);
     const token = randomToken('', 48);
     const csrf = randomToken('', 32);
     await this.prisma.$transaction(async (tx) => {
-      // One active browser session per application; opening elsewhere requires OTP re-verification.
-      await tx.customerSession.updateMany({ where: { applicationId: app.id, revokedAt: null }, data: { revokedAt: new Date() } });
       await tx.customerSession.create({
         data: { applicationId: app.id, tokenHash: this.crypto.tokenHash(token), csrfTokenHash: this.crypto.tokenHash(csrf), expiresAt: new Date(Date.now() + 24 * 3600_000) },
       });
@@ -216,6 +361,58 @@ export class JourneyService {
     // per-session header token, not SameSite. Local HTTP development keeps SameSite=Lax.
     res.cookie(CUSTOMER_COOKIE, token, this.config.COOKIE_SECURE ? { httpOnly: true, secure: true, sameSite: 'none', partitioned: true, path: '/', maxAge: 24 * 3600_000 } : { httpOnly: true, secure: false, sameSite: 'lax', path: '/', maxAge: 24 * 3600_000 });
     return { csrf_token: csrf, identity_verified: !['CREATED', 'IDENTITY_PENDING'].includes(app.status) };
+  }
+
+  /** One verified browser per application: once a session passes the one-time code, every other session is closed. */
+  private async closeOtherSessions(tx: Tx, applicationId: string, keepSessionId: string) {
+    await tx.customerSession.updateMany({ where: { applicationId, revokedAt: null, id: { not: keepSessionId } }, data: { revokedAt: new Date() } });
+  }
+
+  private async isDdOriginated(session: { customerReference: string | null; order?: { merchantOrderReference: string } | null }, orderRef?: string): Promise<boolean> {
+    if (session.customerReference) return true;
+    const ref = orderRef ?? session.order?.merchantOrderReference;
+    if (!ref) return false;
+    try {
+      const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "dd_purchase_handoff_tokens" WHERE "orderReference" = ${ref} LIMIT 1`;
+      return rows.length > 0;
+    } catch { return false; }
+  }
+
+  /**
+   * The Pay with ARAF account signed in on this browser and the Dear & Daily identities linked to it. Dear & Daily
+   * sign-in links the identity to the portal account directly, so no BVN-verified customer record is needed.
+   */
+  private async resolvePortalIdentity(req?: AuthedRequest): Promise<{ portalAccountId: string; customerId: string | null; ddCustomerRefs: string[]; terms: ReturnType<typeof portalTermsStatus> } | null> {
+    const token = req?.cookies?.[CUSTOMER_PORTAL_COOKIE];
+    if (typeof token !== 'string' || !token) return null;
+    const session = await this.prisma.customerPortalSession.findUnique({ where: { tokenHash: this.crypto.tokenHash(token) } });
+    if (!session || session.revokedAt || session.expiresAt.getTime() < Date.now() || !session.loginAccountId) return null;
+    const account = await this.prisma.customerPortalAccount.findUnique({
+      where: { id: session.loginAccountId },
+      select: { id: true, customerId: true, status: true, termsAcceptedAt: true, termsVersion: true, privacyAcceptedAt: true, privacyVersion: true },
+    });
+    if (!account || account.status !== 'ACTIVE') return null;
+    const identities = await this.prisma.customerExternalIdentity.findMany({
+      where: { provider: DD_PROVIDER, OR: [{ portalAccountId: account.id }, ...(account.customerId ? [{ customerId: account.customerId }] : [])] },
+      select: { subject: true },
+      take: 10,
+    });
+    return { portalAccountId: account.id, customerId: account.customerId ?? null, ddCustomerRefs: identities.map((i) => ddCustomerReference(i.subject)), terms: portalTermsStatus(account) };
+  }
+
+  /**
+   * A checkout created by Dear & Daily for a signed-in customer belongs to that customer only. The visitor must be
+   * signed in (through Dear & Daily) as the same customer; anyone else is refused before seeing anything.
+   */
+  private async assertDdPortalIdentity(session: { customerReference: string | null; order?: { merchantOrderReference: string } | null }, req?: AuthedRequest, tokenCustomerRef?: string | null) {
+    const dd = await this.isDdOriginated(session);
+    if (!dd) return; // not a Dear & Daily checkout
+    if (!session.customerReference) throw new AppError('FORBIDDEN', undefined, 'DD customer binding missing');
+    if (tokenCustomerRef && tokenCustomerRef !== session.customerReference) throw new AppError('FORBIDDEN', undefined, 'DD handoff customer mismatch');
+    const portal = await this.resolvePortalIdentity(req);
+    if (!portal) throw new AppError('SIGN_IN_REQUIRED');
+    if (!portal.ddCustomerRefs.includes(session.customerReference)) throw new AppError('CHECKOUT_OTHER_ACCOUNT');
+    return portal;
   }
 
   // ---- Consent ---------------------------------------------------------------------------
@@ -399,6 +596,9 @@ export class JourneyService {
     const bvn = this.crypto.decrypt(verification.bvnEncrypted, `idv:${applicationId}`);
     const firstName = this.crypto.decrypt(verification.firstNameEnc!, `idv:${applicationId}`);
     const lastName = this.crypto.decrypt(verification.lastNameEnc!, `idv:${applicationId}`);
+    // Dear & Daily checkouts: the signed-in Pay with ARAF account this checkout belongs to (checked to match it).
+    const ddSession = await this.prisma.checkoutSession.findUniqueOrThrow({ where: { id: app.checkoutSessionId }, include: { order: true } });
+    const portal = await this.assertDdPortalIdentity(ddSession as any, req, null);
 
     app = await this.prisma.$transaction(async (tx) => {
       const locked = await this.ctx.lockApplication(tx, applicationId);
@@ -407,11 +607,29 @@ export class JourneyService {
         create: { environment: locked.environment, bvnHash: verification.bvnHash, bvnEncrypted: this.crypto.encrypt(bvn, `customer-bvn`), bvnLast4: bvn.slice(-4), firstName, lastName, phoneMasked: verification.phoneMasked },
         update: { firstName, lastName, phoneMasked: verification.phoneMasked },
       });
+      if (portal) {
+        // One account per BVN: a BVN belongs to one Pay with ARAF account, and an account to one BVN. Checked only
+        // after the BVN-phone code proved the shopper holds the BVN, so nobody learns whether a BVN is in use.
+        const owner = await tx.customerPortalAccount.findUnique({ where: { customerId: customer.id }, select: { id: true } });
+        if (owner && owner.id !== portal.portalAccountId) {
+          await this.audit.record(req.actor, { action: 'customer.bvn_linked_to_other_account', resourceType: 'CUSTOMER_PORTAL_ACCOUNT', resourceId: portal.portalAccountId, outcome: 'DENIED' });
+          throw new AppError('BVN_LINKED_TO_OTHER_ACCOUNT');
+        }
+        if (portal.customerId && portal.customerId !== customer.id) {
+          await this.audit.record(req.actor, { action: 'customer.account_has_other_bvn', resourceType: 'CUSTOMER_PORTAL_ACCOUNT', resourceId: portal.portalAccountId, outcome: 'DENIED' });
+          throw new AppError('ACCOUNT_HAS_OTHER_BVN');
+        }
+        await tx.customerPortalAccount.update({ where: { id: portal.portalAccountId }, data: { customerId: customer.id } });
+        // The Dear & Daily sign-in of this account now belongs to the verified customer too (checked at offer acceptance).
+        await tx.customerExternalIdentity.updateMany({ where: { portalAccountId: portal.portalAccountId, provider: DD_PROVIDER }, data: { customerId: customer.id } });
+        await this.audit.record(req.actor, { action: 'customer.portal_account_linked', resourceType: 'CUSTOMER_PORTAL_ACCOUNT', resourceId: portal.portalAccountId, after: { bvn: `•••••••${bvn.slice(-4)}` } }, tx);
+      }
       // Stage A: a NEW account is only created once the registration terms and privacy notice were actively accepted.
       // (The same check applied to everyone at identity submission, so this reveals nothing about existing accounts.)
       if (!customer.registeredAt && !(await this.hasConsents(applicationId, ['ARAF_REGISTRATION_TERMS', 'ARAF_PRIVACY_NOTICE']))) throw new AppError('REGISTRATION_TERMS_REQUIRED');
       await tx.identityVerification.update({ where: { id: verification.id }, data: { status: 'VERIFIED', verifiedAt: new Date() } });
       await tx.customerSession.update({ where: { id: req.customer!.sessionId }, data: { authenticated: true, lastActivityAt: new Date() } });
+      await this.closeOtherSessions(tx, applicationId, req.customer!.sessionId);
       // Persistent ARAF identity: idempotent account creation, acquisition attribution and merchant relationship.
       const phone = verification.phoneEncrypted ? this.crypto.decrypt(verification.phoneEncrypted, `idv:${applicationId}`) : null;
       await this.account.provision(tx, locked, { id: customer.id, firstName: customer.firstName, email: customer.email, registeredAt: customer.registeredAt }, phone, {
@@ -451,7 +669,10 @@ export class JourneyService {
     const app = await this.prisma.financingApplication.findUniqueOrThrow({ where: { id: applicationId } });
     await this.rateLimit.hit(`otp-verify:${applicationId}`, 20, 900);
     await this.consumeOtp(app, 'RESUME', code, req);
-    await this.prisma.customerSession.update({ where: { id: req.customer!.sessionId }, data: { authenticated: true, lastActivityAt: new Date() } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.customerSession.update({ where: { id: req.customer!.sessionId }, data: { authenticated: true, lastActivityAt: new Date() } });
+      await this.closeOtherSessions(tx, applicationId, req.customer!.sessionId);
+    });
     req.customer!.authenticated = true;
     await this.audit.record(req.actor, { action: 'customer.resumed', resourceType: 'APPLICATION', resourceId: applicationId });
     return this.view(applicationId, req);

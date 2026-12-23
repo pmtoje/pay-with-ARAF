@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Response } from 'express';
-import { generateNumericOtp, hashOtp, maskEmail, maskPhone, randomBase62, randomToken, sha256Hex, verifyOtp } from '@araf/security';
+import { DD_PROVIDER, maskEmail, maskPhone, randomBase62, randomToken, sha256Hex } from '@araf/security';
 import type { Environment, FinancingApplication } from '@araf/database';
 import { CONFIG, type AppConfig } from '../config';
 import { AppError } from '../common/errors';
@@ -14,29 +15,8 @@ import { customerStatus, n } from '../applications/presenters';
 export const CUSTOMER_PORTAL_COOKIE = 'araf_customer_session';
 export const PORTAL_IDLE_MS = 15 * 60_000;
 export const PORTAL_ABSOLUTE_MS = 12 * 3600_000;
-const LOGIN_OTP_TTL_MS = 5 * 60_000;
-const LOGIN_MAX_ATTEMPTS = 5;
-
-/**
- * Document texts that customers accept. Versioned and stored immutably in `document_versions` the first time they are
- * used, so an acceptance can always be tied to the exact words shown. The wording is PROPOSED and must be approved by
- * Legal and Compliance before production (see PRODUCTION_READINESS.md); changing text requires a new version string.
- */
-export const DOCUMENTS = {
-  REGISTRATION_TERMS: {
-    version: '2026-12.1',
-    text: 'By creating an ARAF account, I agree to the applicable ARAF Terms and Conditions and acknowledge the Privacy Notice.',
-  },
-  PRIVACY_NOTICE: {
-    version: '2026-12.1',
-    text: 'The Alternative Bank will process my personal information to operate my ARAF account and to assess and administer financing requests, as described in the Privacy Notice.',
-  },
-  APPLICATION_DECLARATION: {
-    version: '2026-12.1',
-    text: 'I confirm that the information provided is accurate and that I wish to submit this financing application to The Alternative Bank through ARAF. I understand that the financing request remains subject to the Bank’s approval and applicable contractual requirements.',
-  },
-} as const;
-export type DocumentType = keyof typeof DOCUMENTS;
+export { DOCUMENTS, type DocumentType } from './documents';
+import { DOCUMENTS, portalTermsStatus, type DocumentType } from './documents';
 
 const APPROVED_STATES = ['FINANCING_APPROVED', 'DOCUMENTATION_PENDING', 'MANDATE_PENDING', 'BOOKING_PENDING', 'FINANCING_BOOKED', 'VENDOR_PAYMENT_PENDING', 'VENDOR_PAYMENT_CONFIRMED', 'RELEASE_AUTHORIZED', 'GOODS_DISPATCHED', 'GOODS_DELIVERED', 'COMPLETED'] as const;
 const BOOKED_STATES = ['FINANCING_BOOKED', 'VENDOR_PAYMENT_PENDING', 'VENDOR_PAYMENT_CONFIRMED', 'RELEASE_AUTHORIZED', 'GOODS_DISPATCHED', 'GOODS_DELIVERED', 'COMPLETED'] as const;
@@ -59,7 +39,7 @@ export class AccountService {
     private readonly rateLimit: RateLimitService,
     private readonly refs: ReferenceService,
     private readonly providers: ProvidersService,
-    private readonly notifications: NotificationsService,
+    private readonly notificationsSvc: NotificationsService,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -156,7 +136,7 @@ export class AccountService {
     app: Pick<FinancingApplication, 'id' | 'partnerId' | 'environment' | 'checkoutSessionId' | 'reference'>,
     customer: { id: string; firstName: string; email: string | null; registeredAt: Date | null },
     phone: string | null,
-    ctx: { actor: Actor; authMethod: string; sessionRef?: string; ip?: string; userAgent?: string },
+    ctx: { actor: Actor; authMethod: string; sessionRef?: string; portalToken?: string; ip?: string; userAgent?: string },
   ): Promise<{ created: boolean }> {
     if (phone) {
       await tx.customer.update({ where: { id: customer.id }, data: { phoneEncrypted: this.crypto.encrypt(phone, `customer-phone:${customer.id}`) } });
@@ -179,7 +159,7 @@ export class AccountService {
       const session = await tx.checkoutSession.findUniqueOrThrow({ where: { id: app.checkoutSessionId }, include: { order: true } });
       const email = session.order.customerEmail ?? customer.email;
       if (email) {
-        await this.notifications.enqueue(tx, {
+        await this.notificationsSvc.enqueue(tx, {
           environment: app.environment, audience: 'CUSTOMER', channel: 'EMAIL', templateCode: 'CUSTOMER_WELCOME', destination: email, applicationId: app.id, applicationReference: app.reference,
           vars: { first_name: customer.firstName, dashboard_url: `${this.config.CHECKOUT_BASE_URL.replace(/\/$/, '')}/account` },
         });
@@ -191,117 +171,73 @@ export class AccountService {
       create: { customerId: customer.id, partnerId: app.partnerId, environment: app.environment, firstApplicationId: app.id },
       update: { lastSeenAt: new Date() },
     });
+    if (ctx.portalToken) await this.linkPortalAccount(tx, customer.id, app.environment, ctx.portalToken, ctx.actor);
     return { created };
   }
 
+  /** Link a separately authenticated portal account only inside a BVN/OTP-verified financing journey. */
+  private async linkPortalAccount(tx: Tx, customerId: string, environment: Environment, portalToken: string, actor: Actor) {
+    const session = await tx.customerPortalSession.findUnique({ where: { tokenHash: this.crypto.tokenHash(portalToken) } });
+    if (
+      !session ||
+      session.revokedAt ||
+      session.expiresAt.getTime() < Date.now() ||
+      Date.now() - session.lastActivityAt.getTime() > PORTAL_IDLE_MS ||
+      !session.loginAccountId
+    ) return;
+    const account = await tx.customerPortalAccount.findUnique({ where: { id: session.loginAccountId } });
+    if (!account || account.environment !== environment || account.status !== 'ACTIVE' || !account.emailVerifiedAt) return;
+    if (account.customerId && account.customerId !== customerId) {
+      await this.audit.record(actor, {
+        action: 'customer.portal_account_link_conflict',
+        resourceType: 'CUSTOMER_PORTAL_ACCOUNT',
+        resourceId: account.id,
+        outcome: 'DENIED',
+      }, tx);
+      return;
+    }
+    await tx.customerPortalAccount.update({ where: { id: account.id }, data: { customerId } });
+    await tx.customerPortalSession.update({ where: { id: session.id }, data: { customerId } });
+  }
+
   // ------------------------------------------------------------------------------------------------
-  // Dashboard sessions & passwordless login
+  // Portal sessions & passwordless account authentication
   // ------------------------------------------------------------------------------------------------
 
-  async createPortalSession(customerId: string, authMethod: string, res: Response): Promise<{ csrf_token: string }> {
+  async createPortalAccountSession(accountId: string, authMethod: string, res: Response): Promise<{ csrf_token: string }> {
     const token = randomToken('', 48);
     const csrf = randomToken('', 32);
+    const account = await this.prisma.customerPortalAccount.findUniqueOrThrow({ where: { id: accountId } });
+    if (account.status !== 'ACTIVE' || !account.emailVerifiedAt || account.environment !== this.config.PLATFORM_ENVIRONMENT) {
+      throw new AppError('UNAUTHENTICATED', undefined, 'Customer authentication failed.');
+    }
     await this.prisma.$transaction(async (tx) => {
-      // Session identifiers are always rotated on authentication; older sessions for this customer are retired.
-      await tx.customerPortalSession.updateMany({ where: { customerId, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.customerPortalSession.updateMany({ where: { loginAccountId: accountId, revokedAt: null }, data: { revokedAt: new Date() } });
       await tx.customerPortalSession.create({
-        data: { customerId, tokenHash: this.crypto.tokenHash(token), csrfTokenHash: this.crypto.tokenHash(csrf), authMethod, expiresAt: new Date(Date.now() + PORTAL_ABSOLUTE_MS) },
+        data: {
+          loginAccountId: accountId,
+          customerId: account.customerId,
+          tokenHash: this.crypto.tokenHash(token),
+          csrfTokenHash: this.crypto.tokenHash(csrf),
+          authMethod,
+          expiresAt: new Date(Date.now() + PORTAL_ABSOLUTE_MS),
+        },
       });
-      await tx.customerAuthProfile.upsert({ where: { customerId }, create: { customerId, lastLoginAt: new Date() }, update: { lastLoginAt: new Date(), failedAttempts: 0 } });
+      if (account.customerId) {
+        await tx.customerAuthProfile.upsert({
+          where: { customerId: account.customerId },
+          create: { customerId: account.customerId, lastLoginAt: new Date() },
+          update: { lastLoginAt: new Date(), failedAttempts: 0 },
+        });
+      }
     });
     res.cookie(CUSTOMER_PORTAL_COOKIE, token, { httpOnly: true, secure: this.config.COOKIE_SECURE, sameSite: 'lax', path: '/', maxAge: PORTAL_ABSOLUTE_MS });
     return { csrf_token: csrf };
   }
 
-  /**
-   * Hand a verified checkout over to the dashboard. The checkout cookie lives in the merchant's iframe, so the dashboard
-   * (a top-level page) cannot reuse it: the OTP-verified checkout gets a random, single-use token valid for two minutes,
-   * which the dashboard redeems for its own session cookie. The token carries no identity data (it is only a lookup key).
-   */
-  async issueHandoff(customerId: string): Promise<{ handoff_token: string; expires_in_seconds: number }> {
-    const token = randomToken('', 32);
-    await this.rateLimit.kvSet(`cust-handoff:${sha256Hex(token)}`, customerId, 120);
-    return { handoff_token: token, expires_in_seconds: 120 };
-  }
-
-  async redeemHandoff(token: string, res: Response, req: { ip?: string; actor: Actor }) {
-    await this.rateLimit.hit(`handoff-ip:${req.ip}`, 30, 600);
-    const key = sha256Hex(token);
-    const customerId = await this.rateLimit.kvGet(`cust-handoff:${key}`);
-    if (!customerId) throw new AppError('CUSTOMER_AUTH_FAILED');
-    // Single use: the first redeemer claims it; a concurrent or later replay is refused.
-    if ((await this.rateLimit.kvSetNx(`cust-handoff-used:${key}`, '1', 300)) !== true) throw new AppError('CUSTOMER_AUTH_FAILED');
-    await this.rateLimit.kvDel(`cust-handoff:${key}`);
-    const c = await this.prisma.customer.findUnique({ where: { id: customerId }, select: { accountStatus: true, environment: true } });
-    if (!c || c.accountStatus !== 'ACTIVE' || c.environment !== this.config.PLATFORM_ENVIRONMENT) throw new AppError('CUSTOMER_AUTH_FAILED');
-    const session = await this.createPortalSession(customerId, 'CHECKOUT_OTP', res);
-    await this.audit.record({ ...req.actor, type: 'CUSTOMER', id: customerId }, { action: 'customer.login', resourceType: 'CUSTOMER', resourceId: customerId, after: { method: 'CHECKOUT_OTP' } });
-    return session;
-  }
-
   async revokePortalSession(sessionId: string, res: Response) {
     await this.prisma.customerPortalSession.update({ where: { id: sessionId }, data: { revokedAt: new Date() } });
     res.clearCookie(CUSTOMER_PORTAL_COOKIE, { path: '/' });
-  }
-
-  private identifierHash(bvn: string) {
-    return this.crypto.bvnIndex(bvn);
-  }
-
-  /**
-   * Step 1 of dashboard login: the customer gives their BVN. A code is sent to the phone linked to the BVN record
-   * (never to a number the caller supplies). The response is identical whether or not an account exists.
-   */
-  async requestLoginOtp(bvn: string, req: { ip?: string; actor: Actor }) {
-    const generic = { message: 'If an ARAF account exists for these details, a code has been sent to the phone linked to your BVN.', expires_in_seconds: LOGIN_OTP_TTL_MS / 1000 };
-    if (!/^\d{11}$/.test(bvn)) return generic;
-    const environment = this.config.PLATFORM_ENVIRONMENT;
-    const hash = this.identifierHash(bvn);
-    await this.rateLimit.hit(`login-ip:${req.ip}`, 20, 3600);
-    await this.rateLimit.hit(`login-bvn:${hash}`, 6, 3600);
-    const customer = await this.prisma.customer.findUnique({ where: { environment_bvnHash: { environment, bvnHash: hash } } });
-    const usable = !!customer && !!customer.registeredAt && customer.accountStatus === 'ACTIVE' && !!customer.phoneEncrypted;
-    const id = crypto.randomUUID();
-    const code = generateNumericOtp(6);
-    await this.prisma.customerLoginChallenge.updateMany({ where: { identifierHash: hash, consumedAt: null }, data: { consumedAt: new Date() } });
-    await this.prisma.customerLoginChallenge.create({
-      data: { id, environment, customerId: usable ? customer!.id : null, identifierHash: hash, codeHash: hashOtp(code, id, this.config.OTP_PEPPER), expiresAt: new Date(Date.now() + LOGIN_OTP_TTL_MS) },
-    });
-    if (usable) {
-      const phone = this.crypto.decrypt(customer!.phoneEncrypted!, `customer-phone:${customer!.id}`);
-      await this.providers
-        .for(environment)
-        .notifications.send(
-          { channel: 'SMS', destination: phone, subject: 'ARAF sign-in code', body: `Your ARAF sign-in code is ${code}. It expires in 5 minutes. Never share this code.` },
-          { correlationId: req.actor.correlationId ?? `login-${id}` },
-        )
-        .catch(() => undefined); // delivery failures must not reveal account existence
-      await this.audit.record(req.actor, { action: 'customer.login_otp_sent', resourceType: 'CUSTOMER', resourceId: customer!.id, after: { destination: maskPhone(phone) } });
-    }
-    return generic;
-  }
-
-  /** Step 2: verify the code and open a dashboard session. Every failure returns the same error. */
-  async verifyLoginOtp(bvn: string, code: string, res: Response, req: { ip?: string; actor: Actor }) {
-    const environment = this.config.PLATFORM_ENVIRONMENT;
-    const hash = this.identifierHash(bvn);
-    await this.rateLimit.hit(`login-verify:${hash}`, 20, 3600);
-    const ch = await this.prisma.customerLoginChallenge.findFirst({ where: { identifierHash: hash, environment, consumedAt: null }, orderBy: { createdAt: 'desc' } });
-    const bad = () => new AppError('CUSTOMER_AUTH_FAILED');
-    if (!ch || ch.expiresAt.getTime() < Date.now() || ch.attempts >= LOGIN_MAX_ATTEMPTS) throw bad();
-    const ok = verifyOtp(code, ch.id, this.config.OTP_PEPPER, ch.codeHash);
-    if (!ok || !ch.customerId) {
-      await this.prisma.customerLoginChallenge.update({ where: { id: ch.id }, data: { attempts: { increment: 1 } } });
-      throw bad();
-    }
-    // Single use (replay prevention): consume atomically; a concurrent replay loses the race.
-    const consumed = await this.prisma.customerLoginChallenge.updateMany({ where: { id: ch.id, consumedAt: null }, data: { consumedAt: new Date() } });
-    if (consumed.count !== 1) throw bad();
-    const profile = await this.prisma.customerAuthProfile.findUnique({ where: { customerId: ch.customerId } });
-    if (profile?.lockedUntil && profile.lockedUntil.getTime() > Date.now()) throw new AppError('ACCOUNT_LOCKED');
-    const session = await this.createPortalSession(ch.customerId, 'LOGIN_OTP', res);
-    await this.audit.record({ ...req.actor, type: 'CUSTOMER', id: ch.customerId }, { action: 'customer.login', resourceType: 'CUSTOMER', resourceId: ch.customerId, after: { method: 'LOGIN_OTP' } });
-    return session;
   }
 
   // ------------------------------------------------------------------------------------------------
@@ -362,6 +298,18 @@ export class AccountService {
   async profile(customerId: string) {
     const c = await this.prisma.customer.findUniqueOrThrow({ where: { id: customerId }, include: { accounts: true } });
     const phone = c.phoneEncrypted ? maskPhone(this.crypto.decrypt(c.phoneEncrypted, `customer-phone:${c.id}`)) : c.phoneMasked;
+    const applications = await this.prisma.financingApplication.findMany({ where: { customerId }, select: { id: true, incomeProfile: true }, orderBy: { createdAt: 'desc' } });
+    const applicationIds = applications.map((a) => a.id);
+    const verification = applicationIds.length
+      ? await this.prisma.identityVerification.findFirst({ where: { applicationId: { in: applicationIds } }, orderBy: { createdAt: 'desc' } })
+      : null;
+    const checklist = [
+      { key: 'personal_details', complete: !!(c.firstName && c.lastName && c.email) },
+      { key: 'identity_verification', complete: verification?.status === 'VERIFIED' },
+      { key: 'address_verification', complete: false },
+      { key: 'proof_of_address', complete: false },
+      { key: 'financial_information', complete: applications.some((a) => a.incomeProfile !== null) },
+    ];
     return {
       customer_id: c.customerCode,
       first_name: c.firstName,
@@ -372,29 +320,120 @@ export class AccountService {
       status: c.accountStatus,
       registered_at: c.registeredAt,
       altbank_accounts: c.accounts.map((a) => ({ account_number: a.accountNumberMasked, account_name: a.accountName, product: a.productName, status: a.status })),
-      profile_completion_percent: Math.round(([!!c.email, !!phone, c.accounts.length > 0].filter(Boolean).length / 3) * 100),
+      verification: verification
+        ? {
+            status: verification.status,
+            verified_at: verification.verifiedAt,
+            provider_reference: verification.providerReference,
+            last_updated_at: verification.createdAt,
+          }
+        : { status: 'NOT_STARTED', verified_at: null, provider_reference: null, last_updated_at: null },
+      profile_checklist: checklist,
+      profile_completion_percent: Math.round((checklist.filter((i) => i.complete).length / checklist.length) * 100),
+    };
+  }
+
+  /** The current Terms and Privacy Notice, and whether this account still has to accept them. */
+  async portalTerms(loginAccountId: string) {
+    const account = await this.prisma.customerPortalAccount.findUniqueOrThrow({ where: { id: loginAccountId } });
+    return portalTermsStatus(account);
+  }
+
+  /**
+   * Record that the customer agreed to the exact versions they were shown. A version that is no longer current is
+   * refused, so an acceptance is always tied to the words on screen; the texts are stored immutably.
+   */
+  async acceptPortalTerms(loginAccountId: string, input: { termsVersion: string; privacyVersion: string }, actor: Actor) {
+    if (input.termsVersion !== DOCUMENTS.REGISTRATION_TERMS.version || input.privacyVersion !== DOCUMENTS.PRIVACY_NOTICE.version) {
+      throw new AppError('TERMS_CHANGED');
+    }
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      const terms = await this.documentVersion(tx, 'REGISTRATION_TERMS');
+      const privacy = await this.documentVersion(tx, 'PRIVACY_NOTICE');
+      await tx.customerPortalAccount.update({
+        where: { id: loginAccountId },
+        data: { termsAcceptedAt: now, termsVersion: terms.version, privacyAcceptedAt: now, privacyVersion: privacy.version },
+      });
+      await this.audit.record({ ...actor, type: 'CUSTOMER', id: loginAccountId }, {
+        action: 'customer.portal_terms_accepted',
+        resourceType: 'CUSTOMER_PORTAL_ACCOUNT',
+        resourceId: loginAccountId,
+        after: { terms_version: terms.version, terms_hash: terms.contentHash, privacy_version: privacy.version, privacy_hash: privacy.contentHash },
+      }, tx);
+    });
+    return { accepted: true as const, terms_version: DOCUMENTS.REGISTRATION_TERMS.version, privacy_version: DOCUMENTS.PRIVACY_NOTICE.version };
+  }
+
+  async portalProfile(loginAccountId: string | null, customerId: string | null) {
+    if (!loginAccountId) throw new AppError('UNAUTHENTICATED');
+    const account = await this.prisma.customerPortalAccount.findUniqueOrThrow({ where: { id: loginAccountId } });
+    if (customerId) {
+      const profile = await this.profile(customerId);
+      return { ...profile, email: profile.email ?? maskEmail(account.email) };
+    }
+    const [firstName, ...lastParts] = account.fullName.trim().split(/\s+/);
+    const phone = account.phoneEncrypted ? maskPhone(this.crypto.decrypt(account.phoneEncrypted, `customer-portal-phone:${account.id}`)) : null;
+    return {
+      customer_id: null,
+      first_name: firstName ?? '',
+      last_name: lastParts.join(' '),
+      bvn: null,
+      phone,
+      email: maskEmail(account.email),
+      status: account.status,
+      registered_at: account.createdAt,
+      altbank_accounts: [],
+      verification: { status: 'NOT_STARTED', verified_at: null, provider_reference: null, last_updated_at: null },
+      profile_checklist: [
+        { key: 'personal_details', complete: !!account.fullName && !!account.email },
+        { key: 'identity_verification', complete: false },
+        { key: 'address_verification', complete: false },
+        { key: 'proof_of_address', complete: false },
+        { key: 'financial_information', complete: false },
+      ],
+      profile_completion_percent: Math.round(([!!account.emailVerifiedAt, !!phone].filter(Boolean).length / 2) * 100),
+      financing_identity_pending: true,
     };
   }
 
   async applications(customerId: string) {
     const apps = await this.prisma.financingApplication.findMany({ where: { customerId }, orderBy: { createdAt: 'desc' }, take: 100 });
     if (!apps.length) return { applications: [] };
-    const partners = await this.prisma.partner.findMany({ where: { id: { in: [...new Set(apps.map((a) => a.partnerId))] } }, select: { id: true, tradingName: true } });
-    const items = await this.prisma.orderItem.findMany({ where: { orderId: { in: apps.map((a) => a.orderId) } }, select: { orderId: true, name: true } });
-    const history = await this.prisma.stateTransition.findMany({ where: { applicationId: { in: apps.map((a) => a.id) }, machine: 'APPLICATION' }, orderBy: { createdAt: 'asc' } });
+    const appIds = apps.map((a) => a.id);
+    const [partners, items, history, assessments] = await Promise.all([
+      this.prisma.partner.findMany({ where: { id: { in: [...new Set(apps.map((a) => a.partnerId))] } }, select: { id: true, tradingName: true } }),
+      this.prisma.orderItem.findMany({ where: { orderId: { in: apps.map((a) => a.orderId) } }, select: { orderId: true, name: true } }),
+      this.prisma.stateTransition.findMany({ where: { applicationId: { in: appIds }, machine: 'APPLICATION' }, orderBy: { createdAt: 'asc' } }),
+      this.prisma.creditAssessment.findMany({ where: { applicationId: { in: appIds } }, orderBy: { createdAt: 'asc' } }),
+    ]);
     return {
-      applications: apps.map((a) => ({
-        reference: a.reference,
-        merchant: partners.find((p) => p.id === a.partnerId)?.tradingName ?? null,
-        product: items.filter((i) => i.orderId === a.orderId).map((i) => i.name).join(', ') || null,
-        requested_amount: n(a.financingAmountKobo ?? a.purchaseAmountKobo),
-        purchase_amount: n(a.purchaseAmountKobo),
-        applied_at: a.createdAt,
-        status: customerStatus(a.status),
-        // Customer-safe timeline: only the customer-facing status at each step, never internal reasons.
-        timeline: history.filter((h) => h.applicationId === a.id).map((h) => ({ status: customerStatus(h.toState), at: h.createdAt })),
-        resumable: ['CREATED', 'IDENTITY_PENDING', 'IDENTITY_VERIFIED'].includes(a.status) && a.expiresAt.getTime() > Date.now(),
-      })),
+      applications: apps.map((a) => {
+        // Only the customer-facing outcome is returned. No score, obligations or underwriting detail is exposed here.
+        const assessment = assessments.filter((x) => x.applicationId === a.id).at(-1);
+        return {
+          reference: a.reference,
+          checkout_session_id: a.checkoutSessionId,
+          merchant: partners.find((p) => p.id === a.partnerId)?.tradingName ?? null,
+          product: items.filter((i) => i.orderId === a.orderId).map((i) => i.name).join(', ') || null,
+          requested_amount: n(a.financingAmountKobo ?? a.purchaseAmountKobo),
+          purchase_amount: n(a.purchaseAmountKobo),
+          applied_at: a.createdAt,
+          status: customerStatus(a.status),
+          // Customer-safe timeline: only the customer-facing status at each step, never internal reasons.
+          timeline: history.filter((h) => h.applicationId === a.id).map((h) => ({ status: customerStatus(h.toState), at: h.createdAt })),
+          resumable: ['CREATED', 'IDENTITY_PENDING', 'IDENTITY_VERIFIED'].includes(a.status) && a.expiresAt.getTime() > Date.now(),
+          assessment: assessment
+            ? {
+                status: assessment.status,
+                outcome: assessment.outcome,
+                band: assessment.band,
+                assessed_at: assessment.assessedAt,
+                valid_until: assessment.validUntil,
+              }
+            : null,
+        };
+      }),
     };
   }
 
@@ -467,6 +506,60 @@ export class AccountService {
       accepted_offers: offers.map((o) => ({ offer_id: o.id, reference: o.reference, application_reference: refOf(o.applicationId) })),
       financing_documents: docs.map((d) => ({ id: d.id, type: d.docType, signed_at: d.signedAt, application_reference: refOf(d.applicationId) })),
     };
+  }
+
+  /** Delivery history stores a masked destination, so derive the exact stored refs from the authenticated account. */
+  private async notificationRecipientRefs(loginAccountId: string, customerId: string): Promise<string[]> {
+    const account = await this.prisma.customerPortalAccount.findUnique({ where: { id: loginAccountId }, select: { email: true, phoneEncrypted: true } });
+    const customer = customerId
+      ? await this.prisma.customer.findUnique({ where: { id: customerId }, select: { email: true, phoneMasked: true, phoneEncrypted: true } })
+      : null;
+    const refs = new Set<string>([`CUSTOMER:${customerId}`, `LOGIN:${loginAccountId}`]);
+    for (const email of [account?.email, customer?.email].filter((v): v is string => !!v)) refs.add(maskEmail(email));
+    for (const phone of [customer?.phoneMasked].filter((v): v is string => !!v)) refs.add(phone);
+    if (account?.phoneEncrypted) refs.add(maskPhone(this.crypto.decrypt(account.phoneEncrypted, `customer-portal-phone:${loginAccountId}`)));
+    if (customer?.phoneEncrypted) refs.add(maskPhone(this.crypto.decrypt(customer.phoneEncrypted, `customer-phone:${customerId}`)));
+    return [...refs];
+  }
+
+  /** Notifications addressed to this signed-in customer only. Never accepts a recipient from the browser. */
+  async notifications(loginAccountId: string, customerId: string) {
+    const refs = await this.notificationRecipientRefs(loginAccountId, customerId);
+    const rows = await this.prisma.notification.findMany({
+      where: { audience: 'CUSTOMER', recipientRef: { in: refs } },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+      select: { id: true, subject: true, body: true, templateCode: true, channel: true, status: true, readAt: true, createdAt: true, applicationId: true },
+    });
+    const appRefs = rows.length
+      ? await this.prisma.financingApplication.findMany({
+          where: { id: { in: rows.map((r) => r.applicationId).filter((id): id is string => !!id) }, customerId },
+          select: { id: true, reference: true },
+        })
+      : [];
+    const refOf = (id: string | null) => appRefs.find((a) => a.id === id)?.reference ?? null;
+    return {
+      notifications: rows.map((r) => ({
+        id: r.id,
+        subject: r.subject,
+        body: r.body,
+        template_code: r.templateCode,
+        channel: r.channel,
+        status: r.status,
+        read_at: r.readAt,
+        created_at: r.createdAt,
+        application_reference: refOf(r.applicationId),
+      })),
+    };
+  }
+
+  async markNotificationsRead(loginAccountId: string, customerId: string, ids?: string[]) {
+    const refs = await this.notificationRecipientRefs(loginAccountId, customerId);
+    const r = await this.prisma.notification.updateMany({
+      where: { audience: 'CUSTOMER', recipientRef: { in: refs }, readAt: null, ...(ids ? { id: { in: ids } } : {}) },
+      data: { readAt: new Date() },
+    });
+    return { marked: r.count };
   }
 
   /** Ownership-checked application lookup for any customer-scoped route (prevents IDOR by reference). */
@@ -589,5 +682,112 @@ export class AccountService {
       completed_purchases: completed,
       checkout_conversion_rate_percent: initiated ? Math.round((submitted / initiated) * 1000) / 10 : null,
     };
+  }
+
+  /**
+   * Dear & Daily federated handoff (server-validated). No passwords/tokens from browser; D&D exchange response is trusted.
+   * Mapping key is immutable D&D subject (provider+subject). Never auto-merge by email alone.
+   */
+  async exchangeDearDailyIdentity(input: { code: string; state: string; nonce: string; redirectUri: string; clientId: string }, res: Response, req: { actor: Actor; ip?: string; userAgent?: string }) {
+    const exchangeUrl = process.env.ARAF_DD_HANDOFF_EXCHANGE_URL;
+    const secret = process.env.ARAF_DD_HANDOFF_SECRET;
+    const expectedClientId = process.env.ARAF_DD_HANDOFF_CLIENT_ID;
+    const expectedRedirect = process.env.ARAF_DD_HANDOFF_CALLBACK_URL;
+    if (!exchangeUrl || !secret || !expectedClientId || !expectedRedirect) throw new AppError('INTEGRATION_NOT_CONFIGURED', undefined, 'Dear & Daily sign-in is not configured.');
+    if (input.clientId !== expectedClientId || input.redirectUri !== expectedRedirect) throw new AppError('UNAUTHENTICATED', undefined, 'Customer authentication failed.');
+
+    let identity: { issuer?: string; subject?: string; email?: string | null; email_verified?: boolean; full_name?: string | null; phone?: string | null; return_to?: string | null };
+    try {
+      const r = await fetch(exchangeUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${secret}` },
+        body: JSON.stringify({ code: input.code, state: input.state, nonce: input.nonce, redirect_uri: input.redirectUri, client_id: input.clientId }),
+        signal: AbortSignal.timeout(10000),
+      });
+      identity = (await r.json().catch(() => ({}))) as typeof identity;
+      if (!r.ok) throw new AppError('UNAUTHENTICATED', undefined, 'Customer authentication failed.');
+    } catch (e) {
+      if (e instanceof AppError) throw e;
+      throw new AppError('UNAUTHENTICATED', undefined, 'Customer authentication failed.');
+    }
+
+    // The provider name is fixed: identities are matched on ('dear-daily', subject), never on what the response claims.
+    const provider = DD_PROVIDER;
+    const subject = typeof identity.subject === 'string' ? identity.subject : '';
+    const email = typeof identity.email === 'string' ? identity.email.trim().toLowerCase() : '';
+    const emailVerified = identity.email_verified === true;
+    if (!subject || !email || !emailVerified) throw new AppError('UNAUTHENTICATED', undefined, 'Customer authentication failed.');
+
+    const now = new Date();
+    const result = await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRawUnsafe<Array<{ id: string; portalAccountId: string | null; customerId: string | null }>>(
+        'SELECT "id","portalAccountId","customerId" FROM "customer_external_identities" WHERE "provider"=$1 AND "subject"=$2 LIMIT 1',
+        provider, subject,
+      );
+      const mapping = rows[0];
+      if (mapping?.portalAccountId) {
+        const account = await tx.customerPortalAccount.findUnique({ where: { id: mapping.portalAccountId } });
+        if (!account || account.status !== 'ACTIVE') throw new AppError('UNAUTHENTICATED', undefined, 'Customer authentication failed.');
+        return { accountId: account.id, email: account.email };
+      }
+
+      const environment = this.config.PLATFORM_ENVIRONMENT;
+      const existing = await tx.customerPortalAccount.findUnique({ where: { environment_emailNormalized: { environment, emailNormalized: email } } });
+      if (existing) {
+        // Existing ARAF account with same email but no trusted DD mapping: require explicit verified linking.
+        throw new AppError('CONFLICT', undefined, 'An existing ARAF account uses this email but is not linked to your Dear & Daily account yet. Sign in with your existing ARAF method, then contact support to link accounts.');
+      }
+
+      const fullName = (typeof identity.full_name === 'string' && identity.full_name.trim()) || email.split('@')[0] || 'Dear & Daily Customer';
+      const id = randomUUID();
+      const syntheticSupabaseUserId = `dd:${provider}:${subject}`;
+      const account = await tx.customerPortalAccount.create({
+        data: {
+          id,
+          environment,
+          email,
+          emailNormalized: email,
+          emailVerifiedAt: now,
+          supabaseUserId: syntheticSupabaseUserId,
+          fullName,
+          status: 'ACTIVE',
+          // Terms and Privacy Notice are NOT accepted here: the customer has not seen them yet. Pay with ARAF shows
+          // them on the first visit and records the acceptance only when the customer agrees (acceptPortalTerms).
+          termsAcceptedAt: null,
+          termsVersion: null,
+          privacyAcceptedAt: null,
+          privacyVersion: null,
+        },
+      });
+      const mapId = randomUUID();
+      await tx.$executeRawUnsafe(
+        'INSERT INTO "customer_external_identities" ("id","provider","subject","portalAccountId","email","createdAt","updatedAt") VALUES ($1,$2,$3,$4,$5,$6,$6) ON CONFLICT ("provider","subject") DO NOTHING',
+        mapId, provider, subject, account.id, email, now,
+      );
+      const mapped = await tx.$queryRawUnsafe<Array<{ portalAccountId: string | null }>>(
+        'SELECT "portalAccountId" FROM "customer_external_identities" WHERE "provider"=$1 AND "subject"=$2 LIMIT 1',
+        provider, subject,
+      );
+      const portalAccountId = mapped[0]?.portalAccountId ?? account.id;
+      if (portalAccountId !== account.id) {
+        // Race: another transaction mapped this identity first; use the mapped account.
+        return { accountId: portalAccountId, email: (await tx.customerPortalAccount.findUnique({ where: { id: portalAccountId } }))?.email ?? email };
+      }
+      return { accountId: account.id, email: account.email };
+    });
+
+    const session = await this.createPortalAccountSession(result.accountId, 'DD_SSO', res);
+
+    await this.audit.record({ ...req.actor, type: 'CUSTOMER', id: result.accountId, label: maskEmail(result.email) }, {
+      action: 'customer.sso.dear_daily',
+      resourceType: 'CUSTOMER_PORTAL_ACCOUNT',
+      resourceId: result.accountId,
+      after: { provider, subject_hash: sha256Hex(subject) },
+    });
+
+    const returnTo = typeof identity.return_to === 'string' && identity.return_to.startsWith('/') && !identity.return_to.startsWith('//')
+      ? identity.return_to
+      : '/account';
+    return { ok: true, csrf_token: session.csrf_token, return_to: returnTo };
   }
 }

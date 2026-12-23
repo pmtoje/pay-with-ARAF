@@ -595,6 +595,25 @@ describe('Sandbox scenarios and security controls', () => {
     expect((await request(h.http).post(`/api/checkout/sessions/${res2.body.session_id}/open`)).body.error.code).toBe('CHECKOUT_EXPIRED');
   });
 
+  it('Mr B opening Mr A\'s checkout link cannot lock Mr A out or see his application', async () => {
+    const res = await createCheckout(h, a, cart(order()));
+    const mrA = await openCheckout(h, res.body.session_id);
+    await verifyIdentity(h, mrA, '22200000001', '1990-04-12');
+    expect((await mrA.state()).needs_reauthentication).toBeFalsy();
+    // Mr B has only the link: he gets a new, unverified session and Mr A carries on undisturbed.
+    const mrB = await openCheckout(h, res.body.session_id);
+    expect((await mrB.state()).needs_reauthentication).toBe(true);
+    expect((await mrA.get('/state')).status).toBe(200);
+    expect((await mrA.state()).needs_reauthentication).toBeFalsy();
+    // The real customer returning in a new browser verifies with the one-time code; only then are other sessions closed.
+    const back = await openCheckout(h, res.body.session_id);
+    expect((await back.post('/resume', {})).status).toBe(200);
+    expect((await back.post('/resume/verify', { code: await latestOtp(h, res.body.session_id) })).status).toBe(200);
+    expect((await back.state()).needs_reauthentication).toBeFalsy();
+    expect((await mrA.get('/state')).body.error?.code).toBe('SESSION_EXPIRED');
+    expect((await mrB.get('/state')).body.error?.code).toBe('SESSION_EXPIRED');
+  });
+
   it('16. ARAF rejection → declined, exposure released', async () => {
     const res = await createCheckout(h, a, cart(order()));
     const c = await openCheckout(h, res.body.session_id);

@@ -37,6 +37,29 @@ export class CheckoutService {
 
   async createSession(api: ApiContext, body: unknown, actor: Actor) {
     const input = createCheckoutSessionSchema.parse(body);
+    const linkFields = [input.customer_reference, input.customer_link_token_hash];
+    if (input.customer_link_token_hash && !input.customer_reference) {
+      throw new AppError('VALIDATION_FAILED', undefined, 'customer_reference is required when customer_link_token_hash is provided');
+    }
+    if (this.config.CHECKOUT_CUSTOMER_LINK_REQUIRED && !linkFields.every(Boolean)) {
+      throw new AppError('VALIDATION_FAILED', undefined, 'customer_reference and customer_link_token_hash are required');
+    }
+    if (!this.config.CUSTOMER_FINANCING_ENABLED) {
+      const customer = input.customer;
+      const containsKycOrBankingData = !!(
+        customer.bvn ||
+        customer.date_of_birth ||
+        customer.gender ||
+        customer.income_type ||
+        customer.employer_name ||
+        customer.business_name ||
+        customer.nature_of_business ||
+        customer.altbank_account_number
+      );
+      if (containsKycOrBankingData || (input.customer_equity_amount ?? 0) > 0) {
+        throw new AppError('ARAF_UNAVAILABLE', undefined, 'Financing and identity collection are not enabled in this checkout environment.');
+      }
+    }
     const env = api.environment;
     const partner = await this.prisma.partner.findUniqueOrThrow({ where: { id: api.partnerId } });
     const config = await this.ctx.partnerConfig(api.partnerId);
@@ -166,6 +189,9 @@ export class CheckoutService {
           returnUrl: input.return_url,
           cancelUrl: input.cancel_url,
           revisesSessionId: revises?.sessionId,
+          customerReference: input.customer_reference ?? null,
+          linkTokenHash: input.customer_link_token_hash ?? null,
+          linkTokenExpiresAt: input.customer_link_token_hash ? expiresAt : null,
           expiresAt,
         },
       });
@@ -214,6 +240,14 @@ export class CheckoutService {
         resourceVersion: 0,
         data: { status: 'CUSTOMER_ACTION_REQUIRED', amount: input.amount, currency: 'NGN', checkout_session_id: session.id },
       });
+      // The shopper chose Pay with ARAF: confirm by email straight away (not for a revised cart of the same order).
+      if (input.customer?.email && !revises) {
+        await this.notifications.enqueue(tx, {
+          environment: env, audience: 'CUSTOMER', channel: 'EMAIL', templateCode: 'CHECKOUT_STARTED', destination: input.customer.email, partnerId: api.partnerId,
+          applicationId: app.id, applicationReference: reference,
+          vars: { reference, order: input.merchant_order_reference, store: partner.tradingName, amount: `₦${(input.amount / 100).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` },
+        });
+      }
       await this.notifications.enqueue(tx, {
         environment: env, audience: 'PARTNER', channel: 'IN_APP', templateCode: 'PARTNER_NEW_APPLICATION', destination: api.partnerId, partnerId: api.partnerId,
         applicationId: app.id, applicationReference: reference, vars: { reference, order: input.merchant_order_reference },
